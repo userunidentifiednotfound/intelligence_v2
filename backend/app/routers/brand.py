@@ -35,6 +35,7 @@ from ..services.evidence import read_artifact, save_evidence, write_artifact
 from ..config import get_settings
 from ..services.http_safe import FetchError, USER_AGENT, UnsafeTargetError, safe_request
 from ..services.providers import effective_credentials
+from ..services.searxng import resolve_base_url
 from .serializers import row, rows
 
 router = APIRouter(prefix="/api", tags=["brand"])
@@ -442,7 +443,8 @@ async def search_web_for_logo_matches(company_id: uuid.UUID, session: Db, auth: 
     errors: list[str] = []
     discovered: list[dict[str, Any]] = []
     if queries:
-        web_items, web_errors = await search_surface_web_images(queries)
+        searxng_base = await resolve_base_url(session)
+        web_items, web_errors = await search_surface_web_images(queries, searxng_base_url=searxng_base)
         discovered.extend(web_items)
         errors.extend(web_errors)
     else:

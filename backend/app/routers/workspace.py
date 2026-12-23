@@ -48,6 +48,7 @@ from ..models import (
 )
 from ..services.evidence import read_artifact
 from ..services.providers import effective_credentials
+from ..services.searxng import get_config
 from .companies import _company_summary
 from .serializers import row, rows
 
@@ -266,6 +267,82 @@ async def urls_tab(company_id: uuid.UUID, session: Db, auth: CurrentAuth):
     for u in urls:
         counts[u.kind] += 1
     return {"urls": rows(urls), "counts": dict(counts)}
+
+
+@router.get("/companies/{company_id}/exposure")
+async def exposure_tab(company_id: uuid.UUID, session: Db, auth: CurrentAuth):
+    await _company(session, company_id)
+    inv = await _latest_investigation(session, company_id)
+    documents: list[dict[str, Any]] = []
+    images: list[dict[str, Any]] = []
+    summary: dict[str, Any] | None = None
+    job_info: dict[str, Any] | None = None
+    if inv:
+        findings = (
+            await session.execute(
+                select(InvestigationFinding)
+                .where(
+                    InvestigationFinding.company_id == company_id,
+                    InvestigationFinding.investigation_id == inv.id,
+                    InvestigationFinding.collector == "public_exposure",
+                )
+                .order_by(InvestigationFinding.created_at.asc())
+            )
+        ).scalars().all()
+        for f in findings:
+            details = dict(f.details or {})
+            kind = details.get("kind")
+            item = {
+                **details,
+                "id": str(f.id),
+                "finding_title": f.title,
+                "finding_description": f.description,
+                "severity": f.severity,
+                "verification_state": f.verification_state,
+                "confidence": f.confidence,
+                "risk_score": f.risk_score,
+                "source": f.source,
+                "created_at": f.created_at.isoformat() if f.created_at else None,
+            }
+            if kind == "document":
+                documents.append(item)
+            elif kind == "image":
+                images.append(item)
+            elif kind == "summary":
+                summary = item
+        job = (
+            await session.execute(
+                select(InvestigationJob).where(
+                    InvestigationJob.investigation_id == inv.id,
+                    InvestigationJob.collector == "public_exposure",
+                )
+            )
+        ).scalar_one_or_none()
+        if job is not None:
+            job_info = {
+                "id": str(job.id),
+                "status": job.status,
+                "records_processed": job.records_processed,
+                "error": job.error,
+                "source_meta": job.source_meta or {},
+                "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+            }
+    base, enabled = await get_config(session)
+    return {
+        "documents": documents,
+        "images": images,
+        "summary": summary,
+        "job": job_info,
+        "counts": {
+            "documents": len(documents),
+            "images": len(images),
+            "sensitive_documents": sum(1 for d in documents if d.get("sensitivity_flags")),
+            "lookalike_images": sum(1 for i in images if i.get("reference_type") == "lookalike_domain"),
+            "logo_matches": sum(len(i.get("logo_matches") or []) for i in images),
+        },
+        "searxng": {"configured": bool(base), "enabled": enabled},
+        "note": "Passive public search through SearXNG. Documents are stored as metadata only and are not downloaded or opened. Search results can be stale and are not exhaustive. Image similarity is not proof of counterfeiting.",
+    }
 
 
 @router.get("/companies/{company_id}/stakeholders")

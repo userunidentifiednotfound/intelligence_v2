@@ -184,6 +184,8 @@ async def seed_data() -> None:
                     config["model"] = s.gemini_model
                 if defn.provider in ("misp", "opencti"):
                     config["verify_tls"] = True
+                if defn.provider == "searxng" and s.searxng_url:
+                    config["base_url"] = s.searxng_url.strip().rstrip("/")
                 integration = ApiIntegration(
                     provider=defn.provider,
                     category=defn.category,
@@ -192,6 +194,8 @@ async def seed_data() -> None:
                     config=config,
                 )
                 session.add(integration)
+            elif defn.provider == "searxng" and s.searxng_url and not (integration.config or {}).get("base_url"):
+                integration.config = {**(integration.config or {}), "base_url": s.searxng_url.strip().rstrip("/")}
             status = await session.get(ProviderStatus, defn.provider)
             if status is None:
                 initial = "not_configured" if defn.mode in ("api_key", "endpoint") else "untested"

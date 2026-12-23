@@ -178,7 +178,7 @@ export function BrandTab({ companyId, data, onRefresh }: { companyId: string; da
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <button className="btn-ghost text-xs" onClick={scanLogos} disabled={busy === 'scan'}>{busy === 'scan' ? <Spinner size={13} /> : <Camera size={13} />} Scan candidate pages for logo misuse</button>
                 <button className="btn-ghost text-xs" onClick={searchWebLogos} disabled={busy === 'web-search'}>{busy === 'web-search' ? <Spinner size={13} /> : <Globe2 size={13} />} Search surface web for logo copies</button>
-                <span className="text-[11px] text-muted">Public image search (Bing Images, DuckDuckGo Images fallback) compares found images with your logos by perceptual hash (70% or higher). Candidate scan checks up to 8 lookalike-domain pages.</span>
+                <span className="text-[11px] text-muted">Public image search uses SearXNG when configured (Bing Images / DuckDuckGo Images fallback) and compares found images with your logos by perceptual hash (70% or higher). Candidate scan checks up to 8 lookalike-domain pages.</span>
               </div>
             )}
           </div>

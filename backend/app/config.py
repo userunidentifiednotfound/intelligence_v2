@@ -51,7 +51,8 @@ class Settings(BaseSettings):
     outbound_no_proxy: str | None = None
     allow_private_targets_for_tests: bool = False
 
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-flash-lite-latest"
+    searxng_url: str | None = None
     google_vision_api_key: str | None = None
     github_token: str | None = None
     gitlab_token: str | None = None

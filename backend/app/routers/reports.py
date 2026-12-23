@@ -60,7 +60,17 @@ async def _gemini_text(session, prompt: str) -> tuple[str, int, int, str, int]:
         raise HTTPException(status_code=502, detail="Could not reach Gemini to generate the AI summary. Try again or generate without AI assistance.")
     latency = int((time.perf_counter() - started) * 1000)
     if r.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"Gemini returned HTTP {r.status_code}. Generate the report without AI assistance or check the provider configuration.")
+        try:
+            api_error = str(((r.json().get("error") or {}).get("message")) or "").strip()[:300]
+        except ValueError:
+            api_error = ""
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Gemini could not generate the summary (HTTP {r.status_code}" + (f": {api_error}" if api_error else "") + "). "
+                "Choose a working model in Settings > Integrations, for example gemini-flash-lite-latest, or generate the report without AI assistance."
+            ),
+        )
     data = r.json()
     cands = data.get("candidates") or []
     parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []

@@ -16,8 +16,8 @@ The platform uses real data sources only. When an integration has no credentials
 - **Background worker:** persistent DB-backed async job queue (bounded concurrency, retries, timeouts, cancellation, incremental commits, graceful shutdown) running in-process.
 - **Authentication:** Argon2 password hashing, server-side opaque sessions (hashed tokens, HttpOnly cookie), forced first-login password change, admin-issued one-time reset tokens, login audit, account lockout after repeated failures, MFA-ready data model.
 - **Exactly four roles:** `SUPER_ADMIN`, `COMPANY_ADMIN`, `DWI_EMPLOYEE`, `COMPANY_EMPLOYEE`.
-- **26 providers** in one centralized configuration area (domain/infrastructure, vulnerability intelligence, threat intelligence, breach, repositories, AI, Dark Web).
-- **17 compact workspace tabs** per company and a single minimal navigation (Investigate, Companies, Intelligence, AI Agent, Settings).
+- **27 providers** in one centralized configuration area (domain/infrastructure, vulnerability intelligence, threat intelligence, breach, repositories, AI, Dark Web).
+- **18 compact workspace tabs** per company and a single minimal navigation (Investigate, Companies, Intelligence, AI Agent, Settings).
 - **AI agent** using Gemini function calling with 22 backend tools, tenant-scoped retrieval, audit logging and draft-only consequential actions.
 - **Tests:** 48 pytest tests (unit + API/RBAC/RLS integration).
 
@@ -33,8 +33,9 @@ backend/
                   evidence, risk, brand_similarity, logo, ioc, breach,
                   code_leak, ai_agent, reports, rate_limit
     services/collectors/   dns, rdap, subdomains, ip_intel, certificates,
-                           web_status, ports, technology, urls, repositories,
-                           stakeholders, brand, vulnerabilities, correlation
+                           web_status, ports, technology, urls, public_exposure,
+                           repositories, stakeholders, brand, vulnerabilities,
+                           correlation
   tests/          test_units.py, test_api.py, pytest.ini
   requirements.txt, docker-entrypoint.sh
 frontend/
@@ -123,6 +124,7 @@ All settings use the `DWI_` prefix (pydantic-settings, optional `.env`; see `.en
 | `DWI_SCAN_PORTS` | Authorized port set (comma-separated). Default = Nmap top 100 TCP ports | `7,9,13,…,49157` (100 ports) |
 | `DWI_SCAN_RATE_LIMIT_PER_SECOND` | Port connection rate limit | `50` |
 | `DWI_EVIDENCE_DIR` | Encrypted evidence directory | `data/evidence` |
+| `DWI_SEARXNG_URL` | SearXNG base URL for public document and image search (JSON output enabled); can also be set as the `searxng` provider `base_url` in Settings → Integrations | — |
 | `GEMINI_API_KEY` | Gemini fallback credential | — |
 | `DWI_GITHUB_TOKEN`, `DWI_GITLAB_TOKEN` | Higher API rate limits | — |
 | `DWI_DARKWEB_INGEST_TOKEN` | Fallback signing secret for the external Dark Web worker | — |
@@ -134,7 +136,24 @@ Open **Settings → Integrations** (or `/settings?tab=integrations&provider=gemi
 - Credentials are write-only. They are encrypted with Fernet on the server and never returned by any API response or logged.
 - Leave a saved credential field blank to keep the existing value; “Clear saved credentials” removes it.
 - A provider shows `connected` only after its real connection test succeeds. Saved-but-untested credentials show `untested`; missing credentials show `not_configured`; real errors show `error` with the error message.
-- Provider list: RDAP, DNS, Certificate Transparency, Subfinder, Amass, HTTPX, Naabu, Katana; NVD, CISA KEV, MITRE ATT&CK, CWE, CAPEC; VirusTotal, AbuseIPDB, AlienVault OTX, GreyNoise, MISP, OpenCTI; Have I Been Pwned, DeHashed, Dark Web ID; GitHub, GitLab; Gemini; External Kali Collector.
+- Provider list: RDAP, DNS, Certificate Transparency, SearXNG Search, Subfinder, Amass, HTTPX, Naabu, Katana; NVD, CISA KEV, MITRE ATT&CK, CWE, CAPEC; VirusTotal, AbuseIPDB, AlienVault OTX, GreyNoise, MISP, OpenCTI; Have I Been Pwned, DeHashed, Dark Web ID; GitHub, GitLab; Gemini; External Kali Collector.
+- **SearXNG:** the `searxng` provider needs no API key. Set `base_url` (for example `http://127.0.0.1:8888` or a self-hosted HTTPS instance). Enable `json` in the instance's `search.formats` (the HTML result page is parsed as a fallback). The new `public_exposure` collector searches the primary domain, resolved subdomains and lookalike candidates for publicly indexed documents (PDF, Office files, spreadsheets, CSV/TXT/ZIP and documentation pages) and public image references (official hosts, lookalike domains and third-party brand mentions). Document metadata and search snippets are stored; files are never downloaded or opened. Images from non-official pages are also compared with uploaded official logos by pHash when logos exist. The Brand → “Search surface web for logo copies” action uses SearXNG when configured, with Bing Images / DuckDuckGo Images as fallback. Queries run one at a time with a short delay to reduce engine rate limits. If engines are rate-limited, denied or time out, the job reports the failed queries and unresponsive engines and ends `partial` instead of claiming a complete result. Make sure at least one general and one image engine in your SearXNG instance works from the server (some engines block cloud IPs); a minimal `settings.yml` override looks like this:
+
+```yaml
+use_default_settings: true
+search:
+  formats: [html, json]
+server:
+  port: 8888
+  bind_address: "127.0.0.1"
+  limiter: false
+engines:
+  - {name: google cse, disabled: false}
+  - {name: yandex, disabled: false}
+  - {name: yahoo, disabled: false}
+  - {name: bing images, disabled: false}
+  - {name: yandex images, disabled: false}
+```
 - Optional CLI collectors (Subfinder, Amass, HTTPX, Naabu, Katana, Nmap, Gitleaks, TruffleHog) report `unavailable` when the binary is absent; built-in equivalents (DoH DNS, RDAP, CertSpotter/crt.sh, HackerTarget, pinned-IP HTTP/TLS probing, bounded TCP connect checks, HTML/header fingerprinting, bounded crawler) run without external binaries.
 - **Dark Web ID:** configuration and connection test use the provider-issued base URL and API key. Automatic record sync is intentionally disabled and reports that the response mapping must be confirmed against the API specification issued with your account. Provider portals are never scraped.
 - **Breach data:** no password material is stored or displayed. Records keep only exposure metadata and boolean `password_exposed` / `password_material_stored` flags (the latter always false). Identifiers are masked in AI tool responses and sensitive views are access-audited.
@@ -229,7 +248,7 @@ When no worker has checked in and no collector token is configured, the Dark Web
 Endpoint `POST /api/investigations` requires `authorization_confirmed: true` and a valid public domain (URLs are normalized to the registrable host, `www.` removed; IP literals, localhost, reserved TLDs and invalid labels are rejected). Active scope additionally requires explicit confirmation and authorization statement; passive scope performs no direct probing of company hosts.
 
 - **Scope and safety:** active HTTP/TLS probes resolve the host once, pin to validated public IPs, reject private/loopback/link-local/CGNAT/metadata addresses on every redirect, limit redirect hops and response bytes, enforce timeouts/rate limits, and never exploit vulnerabilities, bypass authentication, use discovered credentials or execute downloads.
-- **Collectors (14):** domain validation, DNS, RDAP, subdomains, IP intelligence, certificates, web status/headers, ports, technology, URLs/sitemap, repositories, stakeholders, brand intelligence, correlation/risk. Each runs as a persisted job with its own status/timestamps/error/source.
+- **Collectors (15):** domain validation, DNS, RDAP, subdomains, IP intelligence, certificates, web status/headers, ports, technology, URLs/sitemap, public exposure (SearXNG), repositories, stakeholders, brand intelligence, correlation/risk. Each runs as a persisted job with its own status/timestamps/error/source.
 - **Failure isolation:** a failed or unconfigured collector does not erase other results; investigations end `completed`, `partial` or `failed` honestly. Retry failed jobs, cancel running jobs, and include not-configured providers when explicitly requested.
 - **Version-aware CVE correlation:** observed product + version → CPE match → NVD CVE query → CVSS/CWE/KEV/exploit metadata. Detection is never presented as confirmed exploitability.
 - **Risk:** deterministic rule-based score/grade with factor breakdown and explanation (severity, confidence and verification state stored separately).

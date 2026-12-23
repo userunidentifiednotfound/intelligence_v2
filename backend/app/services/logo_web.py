@@ -102,8 +102,8 @@ async def _duckduckgo_images(query: str, limit: int = 40) -> list[dict]:
     return _dedupe_urls(items)[:limit]
 
 
-async def search_surface_web_images(queries: list[str], limit_per_query: int = 35) -> tuple[list[dict], list[str]]:
-    """Discover public image URLs with brand/logo queries, using Bing Images and DuckDuckGo Images as fallback."""
+async def search_surface_web_images(queries: list[str], limit_per_query: int = 35, searxng_base_url: str | None = None) -> tuple[list[dict], list[str]]:
+    """Discover public image URLs with brand/logo queries using SearXNG when configured, else Bing/DuckDuckGo Images."""
     collected: list[dict] = []
     errors: list[str] = []
     seen_queries: set[str] = set()
@@ -112,11 +112,37 @@ async def search_surface_web_images(queries: list[str], limit_per_query: int = 3
         if not q or q.lower() in seen_queries:
             continue
         seen_queries.add(q.lower())
-        results = await _bing_images(q, limit_per_query)
-        if not results:
-            results = await _duckduckgo_images(q, limit_per_query)
-        if not results:
-            errors.append(f"{q}: no public image results returned")
+        results: list[dict] = []
+        used_searxng = False
+        if searxng_base_url:
+            from .searxng import SearxngError, search_images
+
+            try:
+                found = await search_images(searxng_base_url, q, limit=limit_per_query, timeout=20.0)
+                used_searxng = True
+                for item in found.get("results") or []:
+                    image_url = _clean(item.get("img_src") or item.get("thumbnail_src"), 900)
+                    if not image_url.startswith(("http://", "https://")):
+                        continue
+                    results.append(
+                        {
+                            "image_url": image_url,
+                            "source_url": _clean(item.get("url"), 900) or image_url,
+                            "page_title": _clean(item.get("title"), 300),
+                            "source": "SearXNG image search",
+                            "query": q,
+                            "engine": _clean(item.get("engine"), 80),
+                        }
+                    )
+                results = _dedupe_urls(results)[:limit_per_query]
+            except SearxngError as exc:
+                errors.append(f"SearXNG image search: {exc}")
+        if not used_searxng:
+            results = await _bing_images(q, limit_per_query)
+            if not results:
+                results = await _duckduckgo_images(q, limit_per_query)
+            if not results:
+                errors.append(f"{q}: no public image results returned")
         collected.extend(results)
     return _dedupe_urls(collected)[:120], errors
 

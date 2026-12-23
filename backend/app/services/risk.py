@@ -32,6 +32,7 @@ CATEGORY_CAPS = {
     "brand": 18.0,
     "dns": 4.0,
     "repositories": 6.0,
+    "public_exposure": 10.0,
     "other": 8.0,
 }
 
@@ -80,6 +81,9 @@ async def compute_company_counts(session: AsyncSession, company_id: uuid.UUID) -
         "open_ports": await count(OpenPort),
         "technologies": await count(Technology),
         "urls": await count(UrlAsset),
+        "documents": await count(UrlAsset, UrlAsset.kind == "document"),
+        "images": await count(UrlAsset, UrlAsset.kind == "image"),
+        "exposure": await count(UrlAsset, UrlAsset.kind.in_(["document", "image"])),
         "repositories": await count(Repository),
         "stakeholders": await count(Stakeholder),
     }

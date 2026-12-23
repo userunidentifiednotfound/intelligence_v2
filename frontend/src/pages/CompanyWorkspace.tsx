@@ -12,6 +12,7 @@ import { OverviewTab } from './workspace/OverviewTab'
 import { CertificatesTab, DnsTab, DomainsTab, InfrastructureTab, RepositoriesTab, StakeholdersTab, TechIntelTab, TechnologyTab, UrlsTab, VulnerabilitiesTab } from './workspace/AssetTabs'
 import { CveTreeTab } from './workspace/CveTreeTab'
 import { BrandTab } from './workspace/BrandTab'
+import { ExposureTab } from './workspace/ExposureTab'
 import { AssetGraphTab, ThreatMapTab } from './workspace/GraphTabs'
 import { InvestigationsTab } from './workspace/InvestigationsTab'
 import { RiskTab } from './workspace/RiskTab'
@@ -28,6 +29,7 @@ const TABS = [
   { key: 'vulnerabilities', label: 'Vulnerabilities' },
   { key: 'cve-tree', label: 'CVE Tree' },
   { key: 'urls', label: 'URLs & Sitemap', countKey: 'urls' },
+  { key: 'exposure', label: 'Public Exposure', countKey: 'exposure' },
   { key: 'stakeholders', label: 'Stakeholders', countKey: 'stakeholders' },
   { key: 'brand', label: 'Brand Intelligence' },
   { key: 'assets', label: 'Assets' },
@@ -39,7 +41,7 @@ const TABS = [
 const ENDPOINTS: Record<string, string> = {
   overview: 'overview', domains: 'domains', infrastructure: 'infrastructure', dns: 'dns', certificates: 'certificates',
   technology: 'technology', 'tech-intel': 'tech-intel', repositories: 'repositories', vulnerabilities: 'vulnerabilities',
-  'cve-tree': 'cve-tree', urls: 'urls', stakeholders: 'stakeholders', brand: 'brand', assets: 'asset-graph',
+  'cve-tree': 'cve-tree', urls: 'urls', exposure: 'exposure', stakeholders: 'stakeholders', brand: 'brand', assets: 'asset-graph',
   'threat-map': 'threat-map', investigations: 'investigations', risk: 'risk',
 }
 
@@ -208,6 +210,7 @@ export default function CompanyWorkspace() {
           {tab === 'vulnerabilities' && <VulnerabilitiesTab data={data} />}
           {tab === 'cve-tree' && <CveTreeTab data={data} />}
           {tab === 'urls' && <UrlsTab data={data} />}
+          {tab === 'exposure' && <ExposureTab data={data} />}
           {tab === 'stakeholders' && <StakeholdersTab data={data} />}
           {tab === 'brand' && <BrandTab companyId={id!} data={data} onRefresh={reloadActive} />}
           {tab === 'assets' && <AssetGraphTab data={data} />}

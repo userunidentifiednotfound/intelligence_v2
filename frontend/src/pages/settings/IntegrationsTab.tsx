@@ -8,7 +8,7 @@ import { fmtDate, timeAgo } from '../../lib/format'
 const EXTRA_SECRETS = new Set(['ingest_token'])
 const CONFIG_LABELS: Record<string, string> = {
   model: 'Model name', binary_path: 'Binary path (optional)', verify_tls: 'Verify TLS certificates', organization_identifier: 'Organization identifier',
-  account_id: 'Account / tenant ID', api_base_url: 'API base URL (https only)', ingest_token: 'Collector signing token (secret)',
+  account_id: 'Account / tenant ID', api_base_url: 'API base URL (https only)', base_url: 'Base URL (http/https)', ingest_token: 'Collector signing token (secret)',
 }
 const CATEGORY_ORDER = ['domain_infrastructure', 'vulnerability_intelligence', 'threat_intelligence', 'breach_intelligence', 'repositories', 'ai', 'dark_web']
 
@@ -162,11 +162,11 @@ export function IntegrationsTab({ focusProvider, onChanged }: { focusProvider?: 
                                   {isBool ? (
                                     <select className="input" disabled={!canManage} value={configs[p.provider]?.[k] || 'true'} onChange={(e) => setConfigs((prev) => ({ ...prev, [p.provider]: { ...(prev[p.provider] || {}), [k]: e.target.value } }))}><option value="true">Verify TLS certificates (recommended)</option><option value="false">Do not verify TLS (lab/self-signed only)</option></select>
                                   ) : isSelect ? (
-                                    <input className="input font-mono text-[12px]" disabled={!canManage} value={configs[p.provider]?.[k] || ''} onChange={(e) => setConfigs((prev) => ({ ...prev, [p.provider]: { ...(prev[p.provider] || {}), [k]: e.target.value } }))} placeholder="gemini-2.0-flash" />
+                                    <input className="input font-mono text-[12px]" disabled={!canManage} value={configs[p.provider]?.[k] || ''} onChange={(e) => setConfigs((prev) => ({ ...prev, [p.provider]: { ...(prev[p.provider] || {}), [k]: e.target.value } }))} placeholder="gemini-flash-lite-latest" />
                                   ) : isSecret ? (
                                     <input type="password" autoComplete="new-password" className="input font-mono text-[12px]" disabled={!canManage} value={creds[p.provider]?.[k] || ''} onChange={(e) => setCreds((prev) => ({ ...prev, [p.provider]: { ...(prev[p.provider] || {}), [k]: e.target.value } }))} placeholder={(p.config_fields || []).includes(k) && p.has_credentials && creds[p.provider]?.[k] ? '' : 'Shared HMAC signing secret for the external worker — leave blank to keep saved'} />
                                   ) : (
-                                    <input className="input font-mono text-[12px]" disabled={!canManage} value={configs[p.provider]?.[k] || ''} onChange={(e) => setConfigs((prev) => ({ ...prev, [p.provider]: { ...(prev[p.provider] || {}), [k]: e.target.value } }))} placeholder={k === 'binary_path' ? '/usr/local/bin/tool' : k === 'organization_identifier' ? 'Provider organization / tenant identifier' : k === 'api_base_url' ? 'https://provider-api.example' : 'Optional'} />
+                                    <input className="input font-mono text-[12px]" disabled={!canManage} value={configs[p.provider]?.[k] || ''} onChange={(e) => setConfigs((prev) => ({ ...prev, [p.provider]: { ...(prev[p.provider] || {}), [k]: e.target.value } }))} placeholder={k === 'binary_path' ? '/usr/local/bin/tool' : k === 'organization_identifier' ? 'Provider organization / tenant identifier' : k === 'api_base_url' ? 'https://provider-api.example' : k === 'base_url' ? 'e.g. http://127.0.0.1:8888 (SearXNG instance)' : 'Optional'} />
                                   )}
                                 </div>
                               )
