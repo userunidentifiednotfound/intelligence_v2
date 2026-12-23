@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: dwi
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d dwi"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${DWI_HTTP_PORT:-8080}:8000"
+    environment:
+      DWI_ENVIRONMENT: production
+      DWI_DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@postgres:5432/dwi
+      DWI_APP_DATABASE_URL: postgresql+asyncpg://dwi_app:${DWI_APP_DB_PASSWORD:?Set DWI_APP_DB_PASSWORD in .env}@postgres:5432/dwi
+      DWI_APP_DB_PASSWORD: ${DWI_APP_DB_PASSWORD}
+      DWI_SECRET_KEY: ${DWI_SECRET_KEY:-}
+      DWI_COOKIE_SECURE: ${DWI_COOKIE_SECURE:-false}
+      DWI_CORS_ORIGINS: ${DWI_CORS_ORIGINS:-http://localhost:8080}
+      DWI_SESSION_TTL_HOURS: ${DWI_SESSION_TTL_HOURS:-12}
+      DWI_PROVIDERS_AUTOTEST: ${DWI_PROVIDERS_AUTOTEST:-true}
+      DWI_ACTIVE_SCAN_ENABLED: ${DWI_ACTIVE_SCAN_ENABLED:-true}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      DWI_GITHUB_TOKEN: ${DWI_GITHUB_TOKEN:-}
+      DWI_GITLAB_TOKEN: ${DWI_GITLAB_TOKEN:-}
+      DWI_DARKWEB_INGEST_TOKEN: ${DWI_DARKWEB_INGEST_TOKEN:-}
+    volumes:
+      - evidence:/app/data/evidence
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+volumes:
+  pgdata:
+  evidence:
