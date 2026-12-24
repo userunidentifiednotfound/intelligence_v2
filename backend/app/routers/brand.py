@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -29,7 +30,7 @@ from ..models import (
 )
 from ..services import logo as logo_service
 from ..services.brand_similarity import levenshtein, skeleton
-from ..services.logo_web import build_logo_queries, search_surface_web_images
+from ..services.logo_web import build_logo_queries, discover_logo_urls_from_page, is_html_document, search_surface_web_images
 from ..services.domain import get_site_label
 from ..services.evidence import read_artifact, save_evidence, write_artifact
 from ..config import get_settings
@@ -103,20 +104,25 @@ async def upload_logo(company_id: uuid.UUID, session: Db, auth: CurrentAuth, fil
     if not auth.can("brand.manage"):
         raise HTTPException(status_code=403, detail="You do not have permission to manage brand logos.")
     company = await _company(session, company_id)
-    ctype = (file.content_type or "").lower()
-    if ctype not in logo_service.ALLOWED_LOGO_TYPES:
-        raise HTTPException(status_code=422, detail="Logo must be a PNG, JPEG or WebP image.")
     data = await file.read(5_000_001)
     if len(data) > 5_000_000:
         raise HTTPException(status_code=413, detail="Logo file must be 5 MB or smaller.")
     if not data:
         raise HTTPException(status_code=422, detail="The uploaded file is empty.")
+    ctype = (file.content_type or "").split(";")[0].strip().lower()
+    if ctype not in logo_service.ALLOWED_LOGO_TYPES:
+        sniffed = logo_service.sniff_image_type(data)
+        if sniffed:
+            ctype = sniffed
+    if ctype not in logo_service.ALLOWED_LOGO_TYPES:
+        raise HTTPException(status_code=422, detail="Logo must be a PNG, JPEG, WebP or SVG image.")
     try:
+        data, ctype = logo_service.normalize_logo_image(data, ctype)
         phash, width, height = logo_service.compute_phash(data)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     sha, uri = write_artifact(data)
-    filename = (file.filename or "logo")[:260]
+    filename = logo_service.filename_for_content_type(file.filename or "logo", ctype)
     logo = BrandLogo(
         tenant_id=company.tenant_id, company_id=company.id, filename=filename, content_type=ctype,
         sha256=sha, phash=phash, width=width, height=height, storage_uri=uri, uploaded_by=auth.id,
@@ -172,10 +178,11 @@ def _absolute_image(base_url: str, src: str) -> str | None:
     return u.split("#")[0]
 
 
-async def _find_logo_url(company: Company) -> str | None:
+async def _find_logo_url(company: Company) -> list[str] | None:
     """Try to discover the company's official logo URL from its primary domain."""
     base = f"https://{company.primary_domain}"
     logo_imgs: list[str] = []
+    bundle_logos: list[str] = []
     meta_imgs: list[str] = []
     icon_imgs: list[str] = []
     fallback_imgs: list[str] = []
@@ -183,6 +190,8 @@ async def _find_logo_url(company: Company) -> str | None:
         page = await safe_request(base + "/", timeout=12, max_bytes=500_000)
         final = page.final_url or base + "/"
         soup = BeautifulSoup(page.content[:500_000], "html.parser")
+        brand_tokens = [company.name or "", (company.primary_domain or "").split(".")[0].replace("-", " ")]
+        bundle_logos = await discover_logo_urls_from_page(page.content[:500_000], final, brand_tokens, limit=10)
         # Header/body logo images first: the main wordmark is the best reference for surface-web copy matching.
         for img in soup.find_all("img"):
             alt = (img.get("alt") or "").lower()
@@ -212,11 +221,11 @@ async def _find_logo_url(company: Company) -> str | None:
     except (FetchError, UnsafeTargetError):
         pass
     candidates: list[str] = []
-    for u in (*logo_imgs, *meta_imgs, *icon_imgs):
+    for u in (*logo_imgs, *bundle_logos, *meta_imgs, *icon_imgs):
         if u not in candidates:
             candidates.append(u)
     # Common fallback paths.
-    for path in ("/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/logo.png", "/images/logo.png"):
+    for path in ("/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/logo.png", "/logo.svg", "/images/logo.png"):
         u = base + path
         if u not in candidates:
             candidates.append(u)
@@ -244,46 +253,34 @@ async def fetch_logo(company_id: uuid.UUID, session: Db, auth: CurrentAuth):
         if resp.status_code != 200:
             errors.append(f"{url}: HTTP {resp.status_code}")
             continue
-        ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
-        if not ctype or not ctype.startswith("image/"):
-            # try to sniff by content
-            guessed = None
-            head = resp.content[:16]
-            if head.startswith(b"\x89PNG"):
-                guessed = "image/png"
-            elif head.startswith(b"\xff\xd8"):
-                guessed = "image/jpeg"
-            elif head.startswith(b"RIFF") and b"WEBP" in head[:12]:
-                guessed = "image/webp"
-            if guessed:
-                ctype = guessed
-            else:
-                errors.append(f"{url}: not an image ({ctype or 'unknown'})")
+        declared = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if not declared.startswith("image/"):
+            sniffed = logo_service.sniff_image_type(resp.content)
+            if not sniffed:
+                reason = "the site returned an HTML page, not an image" if is_html_document(resp.content) else f"not an image ({declared or 'unknown'})"
+                errors.append(f"{url}: {reason}")
                 continue
-        if ctype in ("image/svg+xml",):
-            errors.append(f"{url}: SVG is not supported")
-            continue
-        if ctype not in logo_service.ALLOWED_LOGO_TYPES:
-            errors.append(f"{url}: unsupported type {ctype}")
-            continue
+            declared = sniffed
         try:
-            phash, width, height = logo_service.compute_phash(resp.content)
+            content, ctype = logo_service.normalize_logo_image(resp.content, declared)
+            if ctype not in logo_service.RASTER_CONTENT_TYPES:
+                errors.append(f"{url}: unsupported type {ctype or declared}")
+                continue
+            phash, width, height = logo_service.compute_phash(content)
         except ValueError as exc:
             errors.append(f"{url}: {exc}")
             continue
         # dedup by sha256: skip images we already store so a fetch can discover a different/new logo
-        import hashlib
-        sha = hashlib.sha256(resp.content).hexdigest()
+        sha = hashlib.sha256(content).hexdigest()
         existing = (await session.execute(select(BrandLogo).where(BrandLogo.company_id == company_id, BrandLogo.sha256 == sha))).scalar_one_or_none()
         if existing is not None:
             # Already stored; remember it and try the next candidate for a new logo.
             already_stored = existing
             already_stored_url = url
             continue
-        sha2, uri = write_artifact(resp.content)
+        sha2, uri = write_artifact(content)
         sha = sha2
-        filename = urlsplit(url).path.rsplit("/", 1)[-1] or "logo"
-        filename = filename[:260]
+        filename = logo_service.filename_for_content_type(urlsplit(url).path.rsplit("/", 1)[-1] or "logo", ctype)
         logo = BrandLogo(
             tenant_id=company.tenant_id, company_id=company.id, filename=filename, content_type=ctype,
             sha256=sha, phash=phash, width=width, height=height, storage_uri=uri, uploaded_by=auth.id,
@@ -291,7 +288,7 @@ async def fetch_logo(company_id: uuid.UUID, session: Db, auth: CurrentAuth):
         session.add(logo)
         await save_evidence(
             session, tenant_id=company.tenant_id, company_id=company.id, investigation_id=None, kind="brand_logo_original",
-            content=resp.content, content_type=ctype, source=f"fetched logo: {url}", discovery_method="authorized automatic logo fetch from company website",
+            content=content, content_type=ctype, source=f"fetched logo: {url}", discovery_method="authorized automatic logo fetch from company website",
             asset=company.primary_domain, meta={"url": url, "phash": phash, "sha256": sha, "fetched_by": auth.username},
         )
         session.add(AuditLog(tenant_id=company.tenant_id, user_id=auth.id, action="brand.logo_fetched", resource_type="company", resource_id=str(company.id), details={"url": url, "sha256": sha}))
@@ -351,11 +348,18 @@ async def scan_for_logo_matches(company_id: uuid.UUID, session: Db, auth: Curren
                 img_resp = await safe_request(img_url, timeout=10, max_bytes=2_000_000)
             except (FetchError, UnsafeTargetError):
                 continue
-            ctype = (img_resp.headers.get("content-type") or "").split(";")[0].strip().lower()
-            if img_resp.status_code != 200 or not ctype.startswith("image/") or ctype in ("image/svg+xml",):
+            if img_resp.status_code != 200:
+                continue
+            declared = (img_resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if not declared.startswith("image/"):
+                declared = logo_service.sniff_image_type(img_resp.content) or ""
+            if not declared.startswith("image/"):
                 continue
             try:
-                phash, width, height = logo_service.compute_phash(img_resp.content)
+                content, ctype = logo_service.normalize_logo_image(img_resp.content, declared)
+                if ctype not in logo_service.RASTER_CONTENT_TYPES:
+                    continue
+                phash, width, height = logo_service.compute_phash(content)
             except ValueError:
                 continue
             images_scanned += 1
@@ -366,7 +370,7 @@ async def scan_for_logo_matches(company_id: uuid.UUID, session: Db, auth: Curren
                 state = "Corroborated" if (sim >= 0.92 and cand.state == "Corroborated") else "Candidate"
                 ev = await save_evidence(
                     session, tenant_id=company.tenant_id, company_id=company.id, investigation_id=cand.investigation_id,
-                    kind="brand_logo_candidate_image", content=img_resp.content, content_type=ctype,
+                    kind="brand_logo_candidate_image", content=content, content_type=ctype,
                     source=page_url, discovery_method="authorized public-page image scan and perceptual hash comparison",
                     asset=cand.candidate_domain, meta={"image_url": img_url, "phash": phash, "similarity": sim, "logo_id": str(logo.id)},
                 )

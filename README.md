@@ -17,7 +17,7 @@ The platform uses real data sources only. When an integration has no credentials
 - **Authentication:** Argon2 password hashing, server-side opaque sessions (hashed tokens, HttpOnly cookie), forced first-login password change, admin-issued one-time reset tokens, login audit, account lockout after repeated failures, MFA-ready data model.
 - **Exactly four roles:** `SUPER_ADMIN`, `COMPANY_ADMIN`, `DWI_EMPLOYEE`, `COMPANY_EMPLOYEE`.
 - **27 providers** in one centralized configuration area (domain/infrastructure, vulnerability intelligence, threat intelligence, breach, repositories, AI, Dark Web).
-- **18 compact workspace tabs** per company and a single minimal navigation (Investigate, Companies, Intelligence, AI Agent, Settings).
+- **19 compact workspace tabs** per company and a single minimal navigation (Investigate, Companies, Intelligence, AI Agent, Settings). The Logo Protection tab shows the official company logo and fake or lookalike logos found on the web.
 - **AI agent** using Gemini function calling with 22 backend tools, tenant-scoped retrieval, audit logging and draft-only consequential actions.
 - **Tests:** 48 pytest tests (unit + API/RBAC/RLS integration).
 
@@ -248,7 +248,7 @@ When no worker has checked in and no collector token is configured, the Dark Web
 Endpoint `POST /api/investigations` requires `authorization_confirmed: true` and a valid public domain (URLs are normalized to the registrable host, `www.` removed; IP literals, localhost, reserved TLDs and invalid labels are rejected). Active scope additionally requires explicit confirmation and authorization statement; passive scope performs no direct probing of company hosts.
 
 - **Scope and safety:** active HTTP/TLS probes resolve the host once, pin to validated public IPs, reject private/loopback/link-local/CGNAT/metadata addresses on every redirect, limit redirect hops and response bytes, enforce timeouts/rate limits, and never exploit vulnerabilities, bypass authentication, use discovered credentials or execute downloads.
-- **Collectors (15):** domain validation, DNS, RDAP, subdomains, IP intelligence, certificates, web status/headers, ports, technology, URLs/sitemap, public exposure (SearXNG), repositories, stakeholders, brand intelligence, correlation/risk. Each runs as a persisted job with its own status/timestamps/error/source.
+- **Collectors (16):** domain validation, DNS, RDAP, subdomains, IP intelligence, certificates, web status/headers, ports, technology, URLs/sitemap, public exposure (SearXNG), logo protection, repositories, stakeholders, brand intelligence, correlation/risk. Logo protection finds the official company logo automatically and searches public images and lookalike-domain pages for fake or lookalike logos by 64-bit pHash. Each runs as a persisted job with its own status/timestamps/error/source.
 - **Failure isolation:** a failed or unconfigured collector does not erase other results; investigations end `completed`, `partial` or `failed` honestly. Retry failed jobs, cancel running jobs, and include not-configured providers when explicitly requested.
 - **Version-aware CVE correlation:** observed product + version → CPE match → NVD CVE query → CVSS/CWE/KEV/exploit metadata. Detection is never presented as confirmed exploitability.
 - **Risk:** deterministic rule-based score/grade with factor breakdown and explanation (severity, confidence and verification state stored separately).

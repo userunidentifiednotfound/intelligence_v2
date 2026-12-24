@@ -76,8 +76,13 @@ def _table(headers: list[str], rows_data: list[list[Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _chart_md(title: str, rows: list[tuple]) -> str:
-    out = ["```bars", title]
+CHART_KINDS = {"bars", "columns", "donut", "gauge", "radar", "stacked"}
+BRAND_PURPLE = "7C5CE6"
+
+
+def _chart_md(kind: str, title: str, rows: list[tuple]) -> str:
+    kind = kind if kind in CHART_KINDS else "bars"
+    out = [f"```{kind}", title]
     for row in rows:
         label = str(row[0]).replace("|", "/")
         value = _num(row[1])
@@ -188,11 +193,16 @@ async def build_report(
     lines: list[str] = []
     charts_meta: list[dict[str, Any]] = []
 
-    def chart(title_text: str, rows: list[tuple]) -> None:
+    def chart(title_text: str, rows: list[tuple], kind: str = "bars") -> None:
         if not rows:
             return
-        charts_meta.append({"title": title_text, "rows": [{"label": str(r[0]), "value": _num(r[1]), "max": _num(r[2]) if len(r) > 2 and r[2] is not None else None, "color": r[3] if len(r) > 3 else None} for r in rows]})
-        lines.append(_chart_md(title_text, rows))
+        kind = kind if kind in CHART_KINDS else "bars"
+        charts_meta.append({
+            "kind": kind,
+            "title": title_text,
+            "rows": [{"label": str(r[0]), "value": _num(r[1]), "max": _num(r[2]) if len(r) > 2 and r[2] is not None else None, "color": r[3] if len(r) > 3 else None} for r in rows],
+        })
+        lines.append(_chart_md(kind, title_text, rows))
 
     lines.append(f"# {title}\n")
     lines.append(_table(
@@ -207,7 +217,7 @@ async def build_report(
             ["Evidence artifacts", evidence_count],
         ],
     ))
-    lines.append("> This report contains only stored DWI records from real collections and configured providers. Empty sections mean no data was collected; they do not prove safety. Risk scores are deterministic, rule-based summaries and are not AI judgments. Bar charts show stored counts or scores; they are not live measurements.\n")
+    lines.append("> This report contains only stored DWI records from real collections and configured providers. Empty sections mean no data was collected; they do not prove safety. Risk scores are deterministic, rule-based summaries and are not AI judgments. Charts show stored counts or scores; they are not live measurements.\n")
 
     # ------------------------------------------------------------- 1. Executive summary
     lines.append("## 1. Executive summary\n")
@@ -215,19 +225,18 @@ async def build_report(
                  f"Stored assets: {counts.get('domains', 0)} domain(s), {len(subs)} subdomain(s) ({resolved_subs} resolving), {len(dns_records)} DNS record(s), {len(ips)} IP address(es), {len(certs)} certificate record(s), {len(web_services)} web service record(s), {len(techs)} technology observation(s), {len(repos)} public repository record(s), {len(urls)} URL reference(s), {len(stakeholders)} stakeholder reference(s) and {len(relations)} stored asset relationship(s).\n")
     lines.append(f"Findings in this investigation: **{len(findings)}** total — {severity_counts.get('critical', 0)} critical, {severity_counts.get('high', 0)} high, {severity_counts.get('medium', 0)} medium, {severity_counts.get('low', 0)} low, {severity_counts.get('info', 0)} informational. Version-correlated CVE matches: **{len(vulns)}** ({sum(1 for v in vulns if v.kev)} in CISA KEV). Brand candidates: **{len(candidates)}** ({candidate_state_counts.get('Corroborated', 0)} corroborated, {candidate_state_counts.get('Verified impersonation', 0)} analyst-verified). Logo matches: **{len(logo_matches)}**. Impersonation search results: **{len(imp_results)}**. Breach records: **{len(breaches)}** across {len(breach_names)} breach name(s). Dark Web findings: **{len(darkweb)}**. Public code findings: **{len(code_findings)}**. Masked secret indicators: **{len(secrets)}**. Evidence artifacts: **{evidence_count}**.\n")
     chart("Key numbers in this workspace", [
-        ("Domains", counts.get("domains", 0), None, "FF6A00"),
-        ("Subdomains", len(subs), None, "FF8A4C"),
-        ("Resolved subdomains", resolved_subs, None, "34D399"),
-        ("DNS records", len(dns_records), None, "38BDF8"),
+        ("Domains", counts.get("domains", 0), None, BRAND_PURPLE),
+        ("Subdomains", len(subs), None, "38BDF8"),
+        ("Resolved subs", resolved_subs, None, "34D399"),
+        ("DNS records", len(dns_records), None, "2DD4BF"),
         ("IP addresses", len(ips), None, "7CC7FF"),
-        ("Certificates", len(certs), None, "2DD4BF"),
-        ("Web services", len(web_services), None, "14B8A6"),
-        ("Technologies", len(techs), None, "E879F9"),
-        ("Repositories", len(repos), None, "FACC15"),
+        ("Certificates", len(certs), None, "FACC15"),
+        ("Web services", len(web_services), None, "FF6A00"),
+        ("Technologies", len(techs), None, "C084FC"),
+        ("Repositories", len(repos), None, "FB7185"),
         ("URLs", len(urls), None, "94A3B8"),
-        ("Evidence artifacts", evidence_count, None, "A78BFA"),
-        ("Asset links", len(relations), None, "FB7185"),
-    ])
+        ("Evidence", evidence_count, None, "A78BFA"),
+    ], "columns")
     if scored:
         top = scored[0]
         lines.append(f"The highest weighted finding is **{top.title}** (severity {top.severity}, confidence {int((top.confidence or 0) * 100)}%, verification: {top.verification_state}, asset `{top.asset or 'n/a'}`).\n")
@@ -243,22 +252,20 @@ async def build_report(
     if risk:
         lines.append(f"**Score:** {risk.score}/100 — **Grade:** {risk.grade} — **Method version:** {risk.method_version}\n")
         score_val = float(risk.score or 0)
-        chart("Overall risk score (0 to 100)", [("Risk score", score_val, 100, "E31B23" if score_val >= 80 else "FF6A00" if score_val >= 60 else "F5C451" if score_val >= 40 else "7CC7FF" if score_val >= 20 else "34D399")])
+        chart("Overall risk score (0 to 100)", [("Risk score", score_val, 100, "E31B23" if score_val >= 80 else "FF6A00" if score_val >= 60 else "F5C451" if score_val >= 40 else "7CC7FF" if score_val >= 20 else "34D399")], "gauge")
         breakdown = risk.breakdown or []
         if breakdown:
             factor_rows = []
             for b in breakdown:
                 mx = float(b.get("max") or 0)
                 sc = float(b.get("score") or 0)
-                ratio = (sc / mx) if mx > 0 else 0
-                color = "E31B23" if ratio >= 0.7 else "FF6A00" if ratio >= 0.4 else "F5C451" if ratio > 0 else "34D399"
-                factor_rows.append((b.get("label") or "Factor", sc, mx, color))
-            chart("Risk score by factor", factor_rows)
+                factor_rows.append((b.get("label") or "Factor", sc, mx, BRAND_PURPLE))
+            chart("Risk score by factor", factor_rows, "radar" if len(factor_rows) >= 3 else "bars")
             lines.append(_table(["Factor", "Score", "Cap", "Evidence items", "Note"], [[b.get("label"), b.get("score"), b.get("max"), b.get("evidence_count"), b.get("note") or "—"] for b in breakdown]))
         chart("Findings by severity", [
             (sev.capitalize(), severity_counts.get(sev, 0), None, SEV_COLORS.get(sev, "9CA3AF"))
             for sev in ("critical", "high", "medium", "low", "info")
-        ])
+        ], "donut")
         lines.append(f"\n{risk.explanation}\n")
     else:
         lines.append("_No risk assessment has been computed. Run an investigation through the correlation collector._\n")
@@ -282,18 +289,18 @@ async def build_report(
     # ------------------------------------------------------------- 4. Assets and internet footprint
     lines.append("## 4. Assets and internet footprint\n")
     chart("Internet footprint", [
-        ("Domains", counts.get("domains", 0), None, "FF6A00"),
-        ("Subdomains", len(subs), None, "FF8A4C"),
+        ("Domains", counts.get("domains", 0), None, BRAND_PURPLE),
+        ("Subdomains", len(subs), None, "38BDF8"),
         ("Resolved subdomains", resolved_subs, None, "34D399"),
-        ("DNS records", len(dns_records), None, "38BDF8"),
+        ("DNS records", len(dns_records), None, "2DD4BF"),
         ("IP addresses", len(ips), None, "7CC7FF"),
-        ("Certificates", len(certs), None, "2DD4BF"),
-        ("Web services", len(web_services), None, "14B8A6"),
+        ("Certificates", len(certs), None, "FACC15"),
+        ("Web services", len(web_services), None, "FF6A00"),
         ("URLs", len(urls), None, "94A3B8"),
         ("Stakeholders", len(stakeholders), None, "A78BFA"),
     ])
     if subs:
-        chart("Subdomain resolution", [("Resolved (active in DNS)", resolved_subs, None, "34D399"), ("Not resolved (inactive)", unresolved_subs, None, "9CA3AF")])
+        chart("Subdomain resolution", [("Resolved (active in DNS)", resolved_subs, None, "34D399"), ("Not resolved (inactive)", unresolved_subs, None, "9CA3AF")], "stacked")
         lines.append(f"Subdomains: **{len(subs)}** discovered; **{resolved_subs}** resolve in DNS and **{unresolved_subs}** do not. A discovered name that does not resolve can still be a certificate entry or a future asset.\n")
         if technical:
             lines.append("### Subdomains\n")
@@ -304,7 +311,7 @@ async def build_report(
         lines.append("_No subdomains stored for this company._\n")
 
     if dns_records:
-        chart("DNS records by type", [(k, v, None, "38BDF8") for k, v in dns_type_counts.most_common(10)])
+        chart("DNS records by type", [(k, v, None, None) for k, v in dns_type_counts.most_common(10)], "donut")
         lines.append("DNS record types: " + ", ".join(f"**{k}** {v}" for k, v in dns_type_counts.most_common()) + ".\n")
         if technical:
             lines.append("### DNS records\n")
@@ -325,7 +332,7 @@ async def build_report(
                 lines.append(f"_Showing the first 100 of {len(ips)} IP addresses._\n")
 
     if urls:
-        chart("Web addresses by kind", [(k, v, None, "94A3B8") for k, v in url_kind_counts.most_common(10)])
+        chart("Web addresses by kind", [(k, v, None, None) for k, v in url_kind_counts.most_common(10)], "columns")
         lines.append(f"URL references stored: **{len(urls)}** (" + ", ".join(f"{k}: {v}" for k, v in url_kind_counts.most_common(8)) + ").\n")
         if technical:
             lines.append("### URL sample\n")
@@ -339,9 +346,7 @@ async def build_report(
     chart("Web service security", [
         ("Hosts with HTTPS", len(https_hosts), None, "34D399"),
         ("Hosts with HTTP only", len(http_only_hosts), None, "F5C451"),
-        ("HTTPS service records", https_services, None, "2DD4BF"),
-        ("HTTP service records", http_services, None, "94A3B8"),
-    ])
+    ], "stacked")
     if web_services and technical:
         lines.append("### Web services\n")
         ws_rows = []
@@ -353,14 +358,14 @@ async def build_report(
         if len(web_services) > 120:
             lines.append(f"_Showing the first 120 of {len(web_services)} web service records._\n")
     if ports:
-        chart("Open ports by service", [(p.service or f"port {p.port}", v, None, "94A3B8") for p, v in Counter((p.service or "unknown") for p in ports).most_common(10)])
+        chart("Open ports by service", [(name, v, None, "94A3B8") for name, v in Counter((p.service or f"port {p.port}") for p in ports).most_common(10)])
         if technical:
             lines.append("### Open ports\n")
             lines.append(_table(["IP", "Port", "Protocol", "State", "Service", "Banner"], [[p.ip, p.port, p.protocol, p.state, p.service or "unknown", (p.banner or "—")[:90]] for p in ports[:80]]))
 
     lines.append(f"Certificate records: **{len(certs)}**; expired: **{expired_certs}**; expiring within 30 days: **{expiring_certs}**; active for more than 30 days: **{active_certs}**.\n")
     if certs:
-        chart("Certificate expiry", [("Expired", expired_certs, None, "E31B23"), ("Expiring in 30 days", expiring_certs, None, "FF6A00"), ("Valid beyond 30 days", active_certs, None, "34D399")])
+        chart("Certificate expiry", [("Expired", expired_certs, None, "E31B23"), ("Expiring in 30 days", expiring_certs, None, "FF6A00"), ("Valid beyond 30 days", active_certs, None, "34D399")], "donut")
         if technical:
             lines.append("### Certificates\n")
             lines.append(_table(["Subject", "Issuer", "Valid from", "Valid until", "Status", "Source"], [[(c.subject or "—")[:120], (c.issuer or "—")[:120], _date(c.not_before), _date(c.not_after), c.status, c.source] for c in certs[:80]]))
@@ -370,8 +375,8 @@ async def build_report(
         lines.append("_No certificate records stored._\n")
 
     if techs:
-        chart("Top software categories (by host observation)", [(k, v, None, "E879F9") for k, v in tech_cat_counts.most_common(10)])
-        chart("Top technologies (by host observation)", [(k, v, None, "C084FC") for k, v in tech_name_counts.most_common(10)])
+        chart("Top software categories (by host observation)", [(k, v, None, None) for k, v in tech_cat_counts.most_common(10)], "columns")
+        chart("Top technologies (by host observation)", [(k, v, None, None) for k, v in tech_name_counts.most_common(10)], "bars")
         lines.append(f"Technology observations: **{len(techs)}** across **{len({t.hostname for t in techs})}** host(s).\n")
         tech_limit = 150 if technical else 30
         lines.append("### Observed technologies\n")
@@ -392,8 +397,8 @@ async def build_report(
             ("Medium", vuln_sev.get("medium", 0), None, "F5C451"),
             ("Low", vuln_sev.get("low", 0), None, "7CC7FF"),
             ("Unknown", vuln_sev.get("unknown", 0), None, "9CA3AF"),
-        ])
-        chart("Exploit context", [("Total CVE matches", len(vulns), None, "FF6A00"), ("Listed in CISA KEV", kev_count, None, "E31B23"), ("Exploit metadata referenced", exploit_count, None, "FB7185")])
+        ], "donut")
+        chart("Exploit context", [("Total CVE matches", len(vulns), None, BRAND_PURPLE), ("Listed in CISA KEV", kev_count, None, "E31B23"), ("Exploit metadata referenced", exploit_count, None, "FB7185")], "columns")
         lines.append(f"Version-correlated CVE matches: **{len(vulns)}** ({len({v.cve_id for v in vulns})} unique CVE IDs); in CISA KEV: **{kev_count}**; exploit metadata referenced: **{exploit_count}**.\n")
         vshow = vulns[: (60 if technical else 20)]
         lines.append(_table(["CVE", "Product / version", "Host", "CVSS", "Severity", "KEV", "Risk", "Validation"], [[v.cve_id, f"{v.product} {v.version}", v.hostname, v.cvss_score if v.cvss_score is not None else "n/a", v.severity, "Yes" if v.kev else "No", v.risk_score, v.validation_state] for v in vshow]))
@@ -413,14 +418,14 @@ async def build_report(
             ("Corroborated", candidate_state_counts.get("Corroborated", 0), None, "F5C451"),
             ("Verified impersonation", candidate_state_counts.get("Verified impersonation", 0), None, "E31B23"),
             ("Rejected", candidate_state_counts.get("Rejected", 0), None, "34D399"),
-        ])
+        ], "donut")
     if logo_matches or imp_results:
         chart("Brand exposure signals", [
             ("Logo matches", len(logo_matches), None, "FB7185"),
             ("Impersonation search results", len(imp_results), None, "FF8A4C"),
             ("Suspected lookalike accounts", imp_type_counts.get("suspected_lookalike_account", 0), None, "F5C451"),
             ("Suspected scam mentions", imp_type_counts.get("suspected_scam_mention", 0), None, "E31B23"),
-        ])
+        ], "bars")
     if notables:
         lines.append("### Corroborated or verified brand candidates\n")
         lines.append(_table(["Candidate", "State", "Similarity", "Confidence", "Indicators"], [[c.candidate_domain, c.state, c.similarity_score, c.confidence, ", ".join(c.indicators or [])[:160]] for c in notables[: (30 if technical else 12)]]))
@@ -445,10 +450,10 @@ async def build_report(
         ("Secret indicators (masked)", len(secrets), None, "F59E0B"),
     ]
     if any(r[1] for r in exposure_rows):
-        chart("External exposure signals", exposure_rows)
+        chart("External exposure signals", exposure_rows, "columns")
     if breaches:
         by_name = Counter(b.breach_name for b in breaches)
-        chart("Breach records by breach name", [(k, v, None, "FF6A00") for k, v in by_name.most_common(10)])
+        chart("Breach records by breach name", [(k, v, None, None) for k, v in by_name.most_common(10)], "bars")
         lines.append(f"Breach records: **{len(breaches)}** across source(s): {', '.join(breach_names[:20])}. Records with password exposure indicator: **{sum(1 for b in breaches if b.password_exposed)}**. Identifier values are omitted from the report; authorized users can review them in the Breach Intelligence dashboard. Password material is never stored.\n")
         lines.append("### Breaches\n")
         breach_rows = [[name, cnt, sum(1 for b in breaches if b.breach_name == name and b.password_exposed), ", ".join(sorted({b.provider for b in breaches if b.breach_name == name}))] for name, cnt in by_name.most_common(40 if technical else 10)]
@@ -476,7 +481,7 @@ async def build_report(
     lines.append("## 9. Public repositories and stakeholders\n")
     lines.append(f"Public repositories: **{len(repos)}** (official-identity candidates: **{repo_official}**). Stakeholder references: **{len(stakeholders)}**. Official links are listed in the workspace Stakeholders tab when collected.\n")
     if repos or stakeholders:
-        chart("Public footprint", [("Repositories", len(repos), None, "FACC15"), ("Official-org candidates", repo_official, None, "34D399"), ("Stakeholder references", len(stakeholders), None, "A78BFA")])
+        chart("Public footprint", [("Repositories", len(repos), None, "FACC15"), ("Official-org candidates", repo_official, None, "34D399"), ("Stakeholder references", len(stakeholders), None, "A78BFA")], "columns")
     if repos:
         if technical:
             lines.append("### Repositories\n")
@@ -492,7 +497,7 @@ async def build_report(
     lines.append("## 10. Asset map and relationships\n")
     if relations:
         lines.append(f"Stored asset relationships: **{len(relations)}** across **{len(rel_counts)}** relationship type(s). These links come from stored evidence and show how assets connect; they do not prove ownership.\n")
-        chart("How assets connect (relationship types)", [(REL_LABELS.get(k, k.replace('_', ' ').capitalize()), v, None, "FB7185") for k, v in rel_counts.most_common(10)])
+        chart("How assets connect (relationship types)", [(REL_LABELS.get(k, k.replace('_', ' ').capitalize()), v, None, None) for k, v in rel_counts.most_common(10)], "bars")
         lines.append(_table(["Relationship", "Count", "Example pair"], [[REL_LABELS.get(k, k), v, " → ".join(next(([r.source_label, r.target_label] for r in relations if r.relationship == k), ["", ""]))] for k, v in rel_counts.most_common()]))
         if technical:
             lines.append("### Relationship sample\n")
@@ -549,16 +554,17 @@ async def build_report(
             ("Not configured", job_status_counts.get("not_configured", 0), None, "9CA3AF"),
             ("Cancelled", job_status_counts.get("cancelled", 0), None, "6B7280"),
             ("Pending or running", job_status_counts.get("pending", 0) + job_status_counts.get("running", 0), None, "7CC7FF"),
-        ])
+        ], "donut")
         lines.append(_table(["Collector", "Status", "Records", "Attempts", "Detail"], [[j.collector, j.status, j.records_processed, j.attempt, (j.error or "—")[:160]] for j in jobs]))
     else:
         lines.append("_No investigation jobs are recorded._\n")
     if evidence_by_kind:
-        chart("Evidence artifacts by kind", [(k.replace("_", " ").capitalize(), v, None, "A78BFA") for k, v in sorted(evidence_by_kind.items(), key=lambda kv: -kv[1])[:12]])
+        chart("Evidence artifacts by kind", [(k.replace("_", " ").capitalize(), v, None, None) for k, v in sorted(evidence_by_kind.items(), key=lambda kv: -kv[1])[:12]], "bars")
     lines.append(f"Evidence artifacts stored for this company: **{evidence_count}**. Each artifact is encrypted at rest, content-addressed with SHA-256, and access-logged. Evidence references appear on findings in the workspace.\n")
     lines.append(f"\n_Method: findings, assets, charts and risk are derived from stored collection records only. Report generated at {now_iso} by DWI._\n")
 
     content_json = {
+        "branding": {"product": "DWI", "name": "DWI — Dark Web Intelligence", "logo": "dwi-logo.svg", "accent": BRAND_PURPLE},
         "company": {"id": str(company.id), "name": company.name, "primary_domain": company.primary_domain},
         "investigation_id": str(inv.id) if inv else None,
         "investigation_status": status,

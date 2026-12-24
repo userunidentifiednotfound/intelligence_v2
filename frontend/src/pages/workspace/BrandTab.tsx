@@ -60,7 +60,7 @@ export function BrandTab({ companyId, data, onRefresh }: { companyId: string; da
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) { toast('Logo must be a PNG, JPEG or WebP image.', 'error'); return }
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type)) { toast('Logo must be a PNG, JPEG, WebP or SVG image.', 'error'); return }
     if (file.size > 5_000_000) { toast('Logo file must be 5 MB or smaller.', 'error'); return }
     setBusy('logo'); setUploadName(file.name)
     try {
@@ -152,12 +152,12 @@ export function BrandTab({ companyId, data, onRefresh }: { companyId: string; da
           </div>
           <div className="mt-4 border-t border-ink-line/60 pt-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div><div className="text-[12.5px] font-semibold text-white">Official brand logos</div><div className="text-[11px] text-muted">PNG, JPEG or WebP up to 5 MB. pHash is computed server-side from a 64-bit DCT perceptual hash.</div></div>
+              <div><div className="text-[12.5px] font-semibold text-white">Official brand logos</div><div className="text-[11px] text-muted">PNG, JPEG, WebP or SVG up to 5 MB. SVG logos are converted to PNG on upload. pHash is computed server-side from a 64-bit DCT perceptual hash.</div></div>
               {canManage && (
                 <div className="flex flex-wrap items-center gap-2">
                   <label className={`btn-ghost text-xs cursor-pointer ${busy === 'logo' ? 'opacity-60 pointer-events-none' : ''}`}>
                     {busy === 'logo' ? <Spinner size={13} /> : <Upload size={13} />} {busy === 'logo' ? `Uploading ${uploadName || ''}…` : 'Upload logo'}
-                    <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={onFile} />
+                    <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml,.svg" className="hidden" onChange={onFile} />
                   </label>
                   <button className="btn-ghost text-xs" onClick={fetchLogo} disabled={busy === 'fetch-logo'}>{busy === 'fetch-logo' ? <Spinner size={13} /> : <Globe2 size={13} />} Fetch logo from website</button>
                 </div>

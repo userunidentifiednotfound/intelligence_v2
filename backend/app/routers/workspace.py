@@ -345,6 +345,88 @@ async def exposure_tab(company_id: uuid.UUID, session: Db, auth: CurrentAuth):
     }
 
 
+@router.get("/companies/{company_id}/logo-protection")
+async def logo_protection_tab(company_id: uuid.UUID, session: Db, auth: CurrentAuth):
+    await _company(session, company_id)
+    inv = await _latest_investigation(session, company_id)
+    logos = await _company_rows(session, BrandLogo, company_id, order_by=BrandLogo.created_at.desc())
+    matches = await _company_rows(session, LogoMatch, company_id, order_by=LogoMatch.detected_at.desc())
+    candidates = await _company_rows(session, ImpersonationCandidate, company_id)
+    candidate_map = {str(c.id): c for c in candidates}
+    candidate_domain_map = {c.candidate_domain.lower(): c for c in candidates}
+
+    ref_rank = {"lookalike_domain": 0, "third_party_brand_reference": 1, "official_domain": 2}
+    state_rank = {"Corroborated": 0, "Verified": 1, "Observed": 2, "Candidate": 3, "Rejected": 4}
+    match_items: list[dict[str, Any]] = []
+    for m in matches:
+        ev = dict(m.evidence or {})
+        cand = candidate_map.get(str(m.candidate_id)) if m.candidate_id else None
+        if cand is None and ev.get("candidate_domain"):
+            cand = candidate_domain_map.get(str(ev.get("candidate_domain")).lower())
+        ref = ev.get("reference_type")
+        if not ref:
+            if cand is not None or m.candidate_id:
+                ref = "lookalike_domain"
+            elif ev.get("official_host"):
+                ref = "official_domain"
+            else:
+                ref = "third_party_brand_reference"
+        match_items.append({
+            **{k: v for k, v in row(m).items() if k not in ("evidence", "phash")},
+            "image_url": f"/api/logo-matches/{m.id}/image",
+            "original_image_url": m.image_url,
+            "page_host": ev.get("page_host"),
+            "reference_type": ref,
+            "official_host": bool(ev.get("official_host")) or ref == "official_domain",
+            "candidate_domain": cand.candidate_domain if cand is not None else ev.get("candidate_domain"),
+            "candidate_state": cand.state if cand is not None else None,
+            "page_title": ev.get("page_title"),
+            "search_source": ev.get("search_source") or m.detection_source,
+            "query": ev.get("query"),
+            "width": ev.get("width"),
+            "height": ev.get("height"),
+        })
+    match_items.sort(key=lambda m: (ref_rank.get(str(m.get("reference_type")), 3), state_rank.get(str(m.get("state")), 5), -(m.get("similarity") or 0), str(m.get("detected_at") or "")))
+
+    job_info = None
+    job_collector = "logo_protection"
+    if inv:
+        job = (
+            await session.execute(
+                select(InvestigationJob).where(
+                    InvestigationJob.investigation_id == inv.id,
+                    InvestigationJob.collector == job_collector,
+                )
+            )
+        ).scalar_one_or_none()
+        if job is not None:
+            job_info = {
+                "id": str(job.id),
+                "status": job.status,
+                "records_processed": job.records_processed,
+                "error": job.error,
+                "source_meta": job.source_meta or {},
+                "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+            }
+    return {
+        "logos": [{**r, "image_url": f"/api/brand/logos/{r['id']}/image"} for r in rows(logos, exclude=("storage_uri",))],
+        "matches": match_items,
+        "job": job_info,
+        "counts": {
+            "official_logos": len(logos),
+            "matches": len(match_items),
+            "lookalike_matches": sum(1 for m in match_items if m.get("reference_type") == "lookalike_domain"),
+            "third_party_matches": sum(1 for m in match_items if m.get("reference_type") == "third_party_brand_reference"),
+            "official_matches": sum(1 for m in match_items if m.get("reference_type") == "official_domain"),
+            "corroborated": sum(1 for m in match_items if m.get("state") == "Corroborated"),
+            "verified": sum(1 for m in match_items if m.get("state") == "Verified"),
+            "rejected": sum(1 for m in match_items if m.get("state") == "Rejected"),
+            "images_checked": int(((job.source_meta or {}).get("images_checked") if job else 0) or 0),
+        },
+        "note": "The logo protection collector finds the official company logo and compares publicly indexed images and lookalike-domain pages with it by 64-bit perceptual hash. Similarity is not proof of counterfeiting; analyst verification is required. Public image search results are not exhaustive.",
+    }
+
+
 @router.get("/companies/{company_id}/stakeholders")
 async def stakeholders_tab(company_id: uuid.UUID, session: Db, auth: CurrentAuth):
     await _company(session, company_id)

@@ -13,6 +13,7 @@ import { CertificatesTab, DnsTab, DomainsTab, InfrastructureTab, RepositoriesTab
 import { CveTreeTab } from './workspace/CveTreeTab'
 import { BrandTab } from './workspace/BrandTab'
 import { ExposureTab } from './workspace/ExposureTab'
+import { LogoProtectionTab } from './workspace/LogoProtectionTab'
 import { AssetGraphTab, ThreatMapTab } from './workspace/GraphTabs'
 import { InvestigationsTab } from './workspace/InvestigationsTab'
 import { RiskTab } from './workspace/RiskTab'
@@ -30,6 +31,7 @@ const TABS = [
   { key: 'cve-tree', label: 'CVE Tree' },
   { key: 'urls', label: 'URLs & Sitemap', countKey: 'urls' },
   { key: 'exposure', label: 'Public Exposure', countKey: 'exposure' },
+  { key: 'logos', label: 'Logo Protection', countKey: 'logo_matches' },
   { key: 'stakeholders', label: 'Stakeholders', countKey: 'stakeholders' },
   { key: 'brand', label: 'Brand Intelligence' },
   { key: 'assets', label: 'Assets' },
@@ -41,7 +43,7 @@ const TABS = [
 const ENDPOINTS: Record<string, string> = {
   overview: 'overview', domains: 'domains', infrastructure: 'infrastructure', dns: 'dns', certificates: 'certificates',
   technology: 'technology', 'tech-intel': 'tech-intel', repositories: 'repositories', vulnerabilities: 'vulnerabilities',
-  'cve-tree': 'cve-tree', urls: 'urls', exposure: 'exposure', stakeholders: 'stakeholders', brand: 'brand', assets: 'asset-graph',
+  'cve-tree': 'cve-tree', urls: 'urls', exposure: 'exposure', logos: 'logo-protection', stakeholders: 'stakeholders', brand: 'brand', assets: 'asset-graph',
   'threat-map': 'threat-map', investigations: 'investigations', risk: 'risk',
 }
 
@@ -148,7 +150,13 @@ export default function CompanyWorkspace() {
           <div className="pointer-events-none absolute -right-16 -top-24 h-56 w-56 rounded-full bg-brand-red/8 blur-3xl" />
           <div className="relative flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
             <div className="flex min-w-0 items-start gap-4">
-              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-ink-line bg-gradient-to-br from-ink-800 to-ink-900 font-display text-[19px] font-extrabold text-brand-orange shadow-inner">{company.name.slice(0, 2).toUpperCase()}</div>
+              {company.logo?.image_url ? (
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-ink-line bg-white p-1.5 shadow-inner">
+                  <img src={company.logo.image_url} alt={`${company.name} logo`} className="max-h-full max-w-full object-contain" />
+                </div>
+              ) : (
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-ink-line bg-gradient-to-br from-ink-800 to-ink-900 font-display text-[19px] font-extrabold text-brand-orange shadow-inner">{company.name.slice(0, 2).toUpperCase()}</div>
+              )}
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h1 className="font-display text-[24px] font-extrabold leading-tight tracking-tight sm:text-[28px]">{company.name}</h1>
@@ -211,6 +219,7 @@ export default function CompanyWorkspace() {
           {tab === 'cve-tree' && <CveTreeTab data={data} />}
           {tab === 'urls' && <UrlsTab data={data} />}
           {tab === 'exposure' && <ExposureTab data={data} />}
+          {tab === 'logos' && <LogoProtectionTab companyId={id!} data={data} onRefresh={reloadActive} />}
           {tab === 'stakeholders' && <StakeholdersTab data={data} />}
           {tab === 'brand' && <BrandTab companyId={id!} data={data} onRefresh={reloadActive} />}
           {tab === 'assets' && <AssetGraphTab data={data} />}

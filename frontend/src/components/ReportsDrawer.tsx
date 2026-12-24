@@ -69,10 +69,12 @@ export function ReportsDrawer({ companyId, open, onClose, canGenerate }: { compa
       <aside className="relative z-10 flex h-full w-full max-w-5xl flex-col border-l border-ink-line bg-ink-900 shadow-panel animate-fade-up">
         <div className="flex items-center justify-between gap-3 border-b border-ink-line px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-ink-line bg-ink-850 text-brand-orange"><FileText size={15} /></div>
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-ink-line bg-white p-1.5">
+              <img src="/dwi-logo.svg" alt="DWI logo" className="h-full w-full object-contain" />
+            </div>
             <div>
               <div className="font-display text-[15px] font-bold">Intelligence reports</div>
-              <div className="text-[10.5px] text-muted">Full workspace report with charts · downloadable Word (DOCX), Markdown and JSON</div>
+              <div className="text-[10.5px] text-muted">DWI-branded report with bar, column, donut, gauge, radar and stacked charts · Word (DOCX), Markdown and JSON</div>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -128,12 +130,18 @@ export function ReportsDrawer({ companyId, open, onClose, canGenerate }: { compa
             ) : (
               <div>
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-ink-line pb-3">
-                  <div>
-                    <div className="font-display text-[17px] font-bold text-white">{selected.title}</div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                      <span>Generated {fmtDate(selected.created_at)}</span>
-                      <span>·</span><span className="capitalize">{selected.report_type}</span>
-                      {selected.ai_assisted && <span className="chip border-brand-orange/30 bg-brand-orange/10 text-brand-orange">AI-assisted section labeled</span>}
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-ink-line bg-white p-2.5 shadow-[0_8px_24px_-14px_rgba(123,92,230,0.9)]">
+                      <img src="/dwi-logo.svg" alt="DWI logo" className="h-full w-full object-contain" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-display text-[17px] font-bold text-white">{selected.title}</div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                        <span>Generated {fmtDate(selected.created_at)}</span>
+                        <span>·</span><span className="capitalize">{selected.report_type}</span>
+                        {selected.content_json?.company?.name && <><span>·</span><span>Prepared for {selected.content_json.company.name}</span></>}
+                        {selected.ai_assisted && <span className="chip border-brand-orange/30 bg-brand-orange/10 text-brand-orange">AI-assisted section labeled</span>}
+                      </div>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">

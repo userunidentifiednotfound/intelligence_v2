@@ -4,16 +4,23 @@ import io
 import re
 import zipfile
 from datetime import datetime, timezone
+from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
-# WordprocessingML helpers. The file is built with the Python standard library so
-# the app does not need an external office suite or extra runtime package.
+from .chart_images import CHART_KINDS, render_chart_png
+
+# WordprocessingML helpers. The file is built with the Python standard library and
+# Pillow (already a backend dependency), so the app does not need an external
+# office suite or an external chart service.
 
 CONTENT_WIDTH = 10000  # twips available inside the page margins
 DEFAULT_COLOR = "1F2937"
-ORANGE = "C2410C"
+BRAND = "6D4BE0"
+BRAND_TINT = "EDE9FE"
 MUTED = "6B7280"
 BORDER = "D1D5DB"
+IMAGE_WIDTH_EMU = 6_100_000  # about 6.7 inches inside the page margins
+LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "dwi-logo.png"
 
 
 def _xml_attr(value: str) -> str:
@@ -146,7 +153,7 @@ def _table(headers: list[str], rows_data: list[list[str]], widths: list[int] | N
     return "".join(out)
 
 
-def _parse_bar_rows(lines: list[str]) -> tuple[str, list[dict]]:
+def _parse_chart_rows(lines: list[str]) -> tuple[str, list[dict]]:
     title = ""
     start = 0
     if lines and "|" not in lines[0]:
@@ -178,51 +185,62 @@ def _parse_bar_rows(lines: list[str]) -> tuple[str, list[dict]]:
     return title, rows
 
 
-def _fmt_num(v: float) -> str:
-    if float(v).is_integer():
-        return str(int(v))
-    return f"{v:.2f}".rstrip("0").rstrip(".")
-
-
-def _bar_chart(lines: list[str]) -> str:
-    title, rows = _parse_bar_rows(lines)
-    if not rows:
-        return ""
-    fallback_max = max((r["value"] for r in rows), default=1.0) or 1.0
-    segments = 20
-    label_w = 2900
-    seg_w = 220
-    value_w = CONTENT_WIDTH - label_w - segments * seg_w
-    out: list[str] = []
-    if title:
-        out.append(_paragraph(title, bold=True, color="111827", size=21, after=80, keep_next=True))
-    widths = [label_w] + [seg_w] * segments + [value_w]
-    grid = "".join(f'<w:gridCol w:w="{w}"/>' for w in widths)
-    out.append(
-        '<w:tbl><w:tblPr><w:tblW w:w="' + str(CONTENT_WIDTH) + '" w:type="dxa"/>'
-        '<w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/>'
-        '<w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders>'
-        '<w:tblLayout w:type="fixed"/></w:tblPr>'
-        f'<w:tblGrid>{grid}</w:tblGrid>'
+def _image_run(rel_id: str, width_emu: int, height_emu: int, shape_id: int, name: str = "Image") -> str:
+    return (
+        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">"
+        f'<wp:extent cx="{width_emu}" cy="{height_emu}"/>'
+        '<wp:effectExtent l="0" t="0" r="0" b="0"/>'
+        f'<wp:docPr id="{shape_id}" name={_xml_attr(name)}/>'
+        "<wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>"
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        f'<pic:nvPicPr><pic:cNvPr id="{shape_id}" name={_xml_attr(name)}/><pic:cNvPicPr/></pic:nvPicPr>'
+        f'<pic:blipFill><a:blip r:embed="{rel_id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{width_emu}" cy="{height_emu}"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+        "</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
     )
-    for r in rows:
-        denom = r["max"] if r["max"] and r["max"] > 0 else fallback_max
-        pct = max(0.0, min(100.0, (r["value"] / denom) * 100.0))
-        filled = int(round(pct / 100.0 * segments))
-        color = r["color"] or "FF6A00"
-        out.append("<w:tr><w:trPr><w:cantSplit/></w:trPr>")
-        out.append(_cell(r["label"], width=label_w, border=False, size=16, inline=False))
-        for s in range(segments):
-            fill = color if s < filled else "E5E7EB"
-            out.append(_cell("", width=seg_w, fill=fill, border=False, size=8, inline=False))
-        value_text = _fmt_num(r["value"])
-        if r["max"] is not None and r["max"] != 100:
-            value_text = f"{_fmt_num(r['value'])} / {_fmt_num(r['max'])}"
-        out.append(_cell(value_text, width=value_w, border=False, size=15, align="right", color=MUTED, inline=False))
-        out.append("</w:tr>")
-    out.append("</w:tbl>")
-    out.append(_paragraph("", after=80))
-    return "".join(out)
+
+
+def _image_paragraph(rel_id: str, width_emu: int, height_emu: int, shape_id: int, name: str = "Image", *, align: str = "center", before: int = 0, after: int = 140) -> str:
+    return (
+        f'<w:p><w:pPr><w:keepNext/><w:spacing w:before="{int(before)}" w:after="{int(after)}"/><w:jc w:val="{align}"/></w:pPr>'
+        + _image_run(rel_id, width_emu, height_emu, shape_id, name)
+        + "</w:p>"
+    )
+
+
+def _header_xml(logo_rel: str | None) -> str:
+    runs = ""
+    if logo_rel:
+        runs += _image_run(logo_rel, 274_320, 274_320, 900, "DWI logo")
+    runs += _run("  DWI — Dark Web Intelligence", True, False, BRAND, 18, "Calibri")
+    runs += _run("   ·   Confidential intelligence report", False, False, MUTED, 16, "Calibri")
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+        '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="' + BRAND_TINT + '"/></w:pBdr>'
+        '<w:spacing w:after="0"/></w:pPr>' + runs + "</w:p></w:hdr>"
+    )
+
+
+def _footer_xml() -> str:
+    field = (
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        '<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        '<w:r><w:rPr><w:color w:val="' + MUTED + '"/><w:sz w:val="16"/></w:rPr><w:t>1</w:t></w:r>'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    )
+    text = _run("Generated by DWI — Dark Web Intelligence   ·   Page ", False, False, MUTED, 16, "Calibri")
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>' + text + field + "</w:p></w:ftr>"
+    )
 
 
 def _split_table_row(line: str) -> list[str]:
@@ -240,9 +258,30 @@ def _is_table_separator(line: str) -> bool:
 
 
 def markdown_to_docx(title: str, markdown: str) -> bytes:
-    """Convert the report Markdown (headings, tables, lists, bar charts) to DOCX bytes."""
+    """Convert the report Markdown (headings, tables, lists, charts) to DOCX bytes."""
     lines = (markdown or "").replace("\r\n", "\n").split("\n")
     body: list[str] = []
+    media: list[tuple[str, bytes]] = []
+    shape_counter = [10]
+    logo_media: str | None = None
+
+    def next_shape_id() -> int:
+        shape_counter[0] += 1
+        return shape_counter[0]
+
+    def add_media(data: bytes, ext: str = "png") -> str:
+        idx = len(media) + 1
+        media.append((f"reportmedia{idx}.{ext}", data))
+        return f"rId{9 + idx}"
+
+    logo_bytes = LOGO_PATH.read_bytes() if LOGO_PATH.exists() else b""
+    logo_rel: str | None = None
+    if logo_bytes:
+        logo_rel = add_media(logo_bytes)
+        logo_media = media[0][0]
+        body.append(_image_paragraph(logo_rel, 777_240, 777_240, next_shape_id(), "DWI logo", align="left", after=20))
+        body.append(_paragraph("DWI — DARK WEB INTELLIGENCE", bold=True, color=BRAND, size=18, after=160, bottom_border=BRAND_TINT))
+
     i = 0
     n = len(lines)
     while i < n:
@@ -251,7 +290,7 @@ def markdown_to_docx(title: str, markdown: str) -> bytes:
         if not stripped:
             i += 1
             continue
-        # Fenced blocks: bar charts or code.
+        # Fenced blocks: charts (bars, columns, donut, gauge, radar, stacked) or code.
         if stripped.startswith("```"):
             lang = stripped[3:].strip().lower()
             buf: list[str] = []
@@ -260,8 +299,14 @@ def markdown_to_docx(title: str, markdown: str) -> bytes:
                 buf.append(lines[i])
                 i += 1
             i += 1
-            if lang == "bars":
-                body.append(_bar_chart(buf))
+            if lang in CHART_KINDS:
+                chart_title, chart_rows = _parse_chart_rows(buf)
+                rendered = render_chart_png(lang, chart_title, chart_rows) if chart_rows else None
+                if rendered:
+                    png, px_w, px_h = rendered
+                    rel = add_media(png)
+                    height_emu = int(IMAGE_WIDTH_EMU * px_h / max(1, px_w))
+                    body.append(_image_paragraph(rel, IMAGE_WIDTH_EMU, height_emu, next_shape_id(), chart_title or f"{lang} chart", align="center", after=160))
             else:
                 for cl in buf or [""]:
                     body.append(_paragraph(cl, font="Consolas", size=16, color="374151", shading="F3F4F6", after=20, inline=False))
@@ -273,9 +318,9 @@ def markdown_to_docx(title: str, markdown: str) -> bytes:
             level = len(h.group(1))
             text = h.group(2).replace("**", "").strip()
             if level == 1:
-                body.append(_paragraph(text, bold=True, size=36, color="111827", after=160, bottom_border="FF6A00"))
+                body.append(_paragraph(text, bold=True, size=36, color="111827", after=160, bottom_border=BRAND))
             elif level == 2:
-                body.append(_paragraph(text, bold=True, size=26, color=ORANGE, before=220, after=100, keep_next=True, bottom_border="FED7AA"))
+                body.append(_paragraph(text, bold=True, size=26, color=BRAND, before=220, after=100, keep_next=True, bottom_border=BRAND_TINT))
             else:
                 body.append(_paragraph(text, bold=True, size=22, color="111827", before=140, after=80, keep_next=True))
             i += 1
@@ -321,10 +366,16 @@ def markdown_to_docx(title: str, markdown: str) -> bytes:
     document = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
-        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
         "<w:body>"
         + "".join(body)
-        + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="900" w:bottom="1080" w:left="900" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr>'
+        + '<w:sectPr>'
+        '<w:headerReference w:type="default" r:id="rId2"/>'
+        '<w:footerReference w:type="default" r:id="rId3"/>'
+        '<w:pgSz w:w="11906" w:h="16838"/>'
+        '<w:pgMar w:top="1080" w:right="900" w:bottom="1080" w:left="900" w:header="720" w:footer="600" w:gutter="0"/>'
+        '</w:sectPr>'
         "</w:body></w:document>"
     )
     styles = (
@@ -342,8 +393,11 @@ def markdown_to_docx(title: str, markdown: str) -> bytes:
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
         '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Default Extension="png" ContentType="image/png"/>'
         '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
         '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+        '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>'
+        '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>'
         '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
         '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
         "</Types>"
@@ -356,12 +410,27 @@ def markdown_to_docx(title: str, markdown: str) -> bytes:
         '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>'
         "</Relationships>"
     )
+    media_rels = "".join(
+        f'<Relationship Id="rId{9 + idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/{name}"/>'
+        for idx, (name, _data) in enumerate(media, 1)
+    )
     document_rels = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
-        "</Relationships>"
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>'
+        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>'
+        + media_rels
+        + "</Relationships>"
     )
+    header = _header_xml("rId1" if logo_media else None)
+    footer = _footer_xml()
+    header_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/{logo_media}"/>'
+        "</Relationships>"
+    ) if logo_media else ""
     core = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
@@ -383,7 +452,13 @@ def markdown_to_docx(title: str, markdown: str) -> bytes:
         z.writestr("_rels/.rels", root_rels)
         z.writestr("word/document.xml", document)
         z.writestr("word/styles.xml", styles)
+        z.writestr("word/header1.xml", header)
+        z.writestr("word/footer1.xml", footer)
         z.writestr("word/_rels/document.xml.rels", document_rels)
+        if logo_media:
+            z.writestr("word/_rels/header1.xml.rels", header_rels)
+        for name, data in media:
+            z.writestr(f"word/media/{name}", data)
         z.writestr("docProps/core.xml", core)
         z.writestr("docProps/app.xml", app)
     return buf.getvalue()

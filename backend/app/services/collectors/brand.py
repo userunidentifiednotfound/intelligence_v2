@@ -232,7 +232,7 @@ async def run(ctx: CollectorContext) -> CollectorResult:
                 evidence_id=evidence.id,
                 details={"similarity_score": c["similarity_score"], "technique": c["technique"], "indicators": info.get("indicators"), "title": info.get("title"), "hosting": info.get("hosting")},
             )
-            await ctx.session.add(
+            ctx.session.add(
                 ThreatEvent(
                     tenant_id=ctx.tenant_id,
                     company_id=ctx.company_id,

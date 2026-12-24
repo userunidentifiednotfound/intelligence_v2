@@ -55,6 +55,7 @@ async def compute_company_counts(session: AsyncSession, company_id: uuid.UUID) -
         DnsRecord,
         DomainAsset,
         IpAddress,
+        LogoMatch,
         OpenPort,
         Repository,
         Stakeholder,
@@ -86,6 +87,7 @@ async def compute_company_counts(session: AsyncSession, company_id: uuid.UUID) -
         "exposure": await count(UrlAsset, UrlAsset.kind.in_(["document", "image"])),
         "repositories": await count(Repository),
         "stakeholders": await count(Stakeholder),
+        "logo_matches": await count(LogoMatch),
     }
 
 
