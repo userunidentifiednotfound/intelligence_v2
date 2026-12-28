@@ -48,6 +48,7 @@ from ..models import (
 )
 from ..services.evidence import read_artifact
 from ..services.providers import effective_credentials
+from ..services.searxng import get_config
 from .companies import _company_summary
 from .serializers import row, rows
 
@@ -266,6 +267,164 @@ async def urls_tab(company_id: uuid.UUID, session: Db, auth: CurrentAuth):
     for u in urls:
         counts[u.kind] += 1
     return {"urls": rows(urls), "counts": dict(counts)}
+
+
+@router.get("/companies/{company_id}/exposure")
+async def exposure_tab(company_id: uuid.UUID, session: Db, auth: CurrentAuth):
+    await _company(session, company_id)
+    inv = await _latest_investigation(session, company_id)
+    documents: list[dict[str, Any]] = []
+    images: list[dict[str, Any]] = []
+    summary: dict[str, Any] | None = None
+    job_info: dict[str, Any] | None = None
+    if inv:
+        findings = (
+            await session.execute(
+                select(InvestigationFinding)
+                .where(
+                    InvestigationFinding.company_id == company_id,
+                    InvestigationFinding.investigation_id == inv.id,
+                    InvestigationFinding.collector == "public_exposure",
+                )
+                .order_by(InvestigationFinding.created_at.asc())
+            )
+        ).scalars().all()
+        for f in findings:
+            details = dict(f.details or {})
+            kind = details.get("kind")
+            item = {
+                **details,
+                "id": str(f.id),
+                "finding_title": f.title,
+                "finding_description": f.description,
+                "severity": f.severity,
+                "verification_state": f.verification_state,
+                "confidence": f.confidence,
+                "risk_score": f.risk_score,
+                "source": f.source,
+                "created_at": f.created_at.isoformat() if f.created_at else None,
+            }
+            if kind == "document":
+                documents.append(item)
+            elif kind == "image":
+                images.append(item)
+            elif kind == "summary":
+                summary = item
+        job = (
+            await session.execute(
+                select(InvestigationJob).where(
+                    InvestigationJob.investigation_id == inv.id,
+                    InvestigationJob.collector == "public_exposure",
+                )
+            )
+        ).scalar_one_or_none()
+        if job is not None:
+            job_info = {
+                "id": str(job.id),
+                "status": job.status,
+                "records_processed": job.records_processed,
+                "error": job.error,
+                "source_meta": job.source_meta or {},
+                "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+            }
+    base, enabled = await get_config(session)
+    return {
+        "documents": documents,
+        "images": images,
+        "summary": summary,
+        "job": job_info,
+        "counts": {
+            "documents": len(documents),
+            "images": len(images),
+            "sensitive_documents": sum(1 for d in documents if d.get("sensitivity_flags")),
+            "lookalike_images": sum(1 for i in images if i.get("reference_type") == "lookalike_domain"),
+            "logo_matches": sum(len(i.get("logo_matches") or []) for i in images),
+        },
+        "searxng": {"configured": bool(base), "enabled": enabled},
+        "note": "Passive public search through SearXNG. Documents are stored as metadata only and are not downloaded or opened. Search results can be stale and are not exhaustive. Image similarity is not proof of counterfeiting.",
+    }
+
+
+@router.get("/companies/{company_id}/logo-protection")
+async def logo_protection_tab(company_id: uuid.UUID, session: Db, auth: CurrentAuth):
+    await _company(session, company_id)
+    inv = await _latest_investigation(session, company_id)
+    logos = await _company_rows(session, BrandLogo, company_id, order_by=BrandLogo.created_at.desc())
+    matches = await _company_rows(session, LogoMatch, company_id, order_by=LogoMatch.detected_at.desc())
+    candidates = await _company_rows(session, ImpersonationCandidate, company_id)
+    candidate_map = {str(c.id): c for c in candidates}
+    candidate_domain_map = {c.candidate_domain.lower(): c for c in candidates}
+
+    ref_rank = {"lookalike_domain": 0, "third_party_brand_reference": 1, "official_domain": 2}
+    state_rank = {"Corroborated": 0, "Verified": 1, "Observed": 2, "Candidate": 3, "Rejected": 4}
+    match_items: list[dict[str, Any]] = []
+    for m in matches:
+        ev = dict(m.evidence or {})
+        cand = candidate_map.get(str(m.candidate_id)) if m.candidate_id else None
+        if cand is None and ev.get("candidate_domain"):
+            cand = candidate_domain_map.get(str(ev.get("candidate_domain")).lower())
+        ref = ev.get("reference_type")
+        if not ref:
+            if cand is not None or m.candidate_id:
+                ref = "lookalike_domain"
+            elif ev.get("official_host"):
+                ref = "official_domain"
+            else:
+                ref = "third_party_brand_reference"
+        match_items.append({
+            **{k: v for k, v in row(m).items() if k not in ("evidence", "phash")},
+            "image_url": f"/api/logo-matches/{m.id}/image",
+            "original_image_url": m.image_url,
+            "page_host": ev.get("page_host"),
+            "reference_type": ref,
+            "official_host": bool(ev.get("official_host")) or ref == "official_domain",
+            "candidate_domain": cand.candidate_domain if cand is not None else ev.get("candidate_domain"),
+            "candidate_state": cand.state if cand is not None else None,
+            "page_title": ev.get("page_title"),
+            "search_source": ev.get("search_source") or m.detection_source,
+            "query": ev.get("query"),
+            "width": ev.get("width"),
+            "height": ev.get("height"),
+        })
+    match_items.sort(key=lambda m: (ref_rank.get(str(m.get("reference_type")), 3), state_rank.get(str(m.get("state")), 5), -(m.get("similarity") or 0), str(m.get("detected_at") or "")))
+
+    job_info = None
+    job_collector = "logo_protection"
+    if inv:
+        job = (
+            await session.execute(
+                select(InvestigationJob).where(
+                    InvestigationJob.investigation_id == inv.id,
+                    InvestigationJob.collector == job_collector,
+                )
+            )
+        ).scalar_one_or_none()
+        if job is not None:
+            job_info = {
+                "id": str(job.id),
+                "status": job.status,
+                "records_processed": job.records_processed,
+                "error": job.error,
+                "source_meta": job.source_meta or {},
+                "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+            }
+    return {
+        "logos": [{**r, "image_url": f"/api/brand/logos/{r['id']}/image"} for r in rows(logos, exclude=("storage_uri",))],
+        "matches": match_items,
+        "job": job_info,
+        "counts": {
+            "official_logos": len(logos),
+            "matches": len(match_items),
+            "lookalike_matches": sum(1 for m in match_items if m.get("reference_type") == "lookalike_domain"),
+            "third_party_matches": sum(1 for m in match_items if m.get("reference_type") == "third_party_brand_reference"),
+            "official_matches": sum(1 for m in match_items if m.get("reference_type") == "official_domain"),
+            "corroborated": sum(1 for m in match_items if m.get("state") == "Corroborated"),
+            "verified": sum(1 for m in match_items if m.get("state") == "Verified"),
+            "rejected": sum(1 for m in match_items if m.get("state") == "Rejected"),
+            "images_checked": int(((job.source_meta or {}).get("images_checked") if job else 0) or 0),
+        },
+        "note": "The logo protection collector finds the official company logo and compares publicly indexed images and lookalike-domain pages with it by 64-bit perceptual hash. Similarity is not proof of counterfeiting; analyst verification is required. Public image search results are not exhaustive.",
+    }
 
 
 @router.get("/companies/{company_id}/stakeholders")

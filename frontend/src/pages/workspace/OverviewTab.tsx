@@ -91,7 +91,7 @@ export function OverviewTab({ companyId, data, onTab }: { companyId: string; dat
           <StatCard label="Resolved subdomains" value={num(counts.resolved_subdomains)} icon={<Network size={15} />} hint={`${num(counts.dns_records)} DNS records`} />
           <StatCard label="IP addresses" value={num(counts.ip_addresses)} icon={<Server size={15} />} hint={`${num(counts.open_ports)} open ports`} />
           <StatCard label="Certificates" value={num(counts.certificates)} icon={<ShieldCheck size={15} />} hint={`${num(counts.web_services)} web services`} />
-          <StatCard label="Technologies" value={num(counts.technologies)} icon={<Boxes size={15} />} hint={`${num(counts.urls)} URLs / sitemap`} />
+          <StatCard label="Technologies" value={num(counts.technologies)} icon={<Boxes size={15} />} hint={`${num(counts.urls)} URLs / docs / images`} />
           <StatCard label="Repositories" value={num(counts.repositories)} icon={<BookOpen size={15} />} hint={`${num(counts.stakeholders)} stakeholder refs`} />
         </div>
       </section>
