@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import re
+import socket
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -37,6 +38,7 @@ _RDAP_DEADLINE_SECONDS = 50.0
 DOH_RESOLVERS = [
     ("dns.google", "https://dns.google/resolve", {}),
     ("cloudflare-dns.com", "https://cloudflare-dns.com/dns-query", {"accept": "application/dns-json"}),
+    ("dns.quad9.net", "https://dns.quad9.net/dns-query", {"accept": "application/dns-json"}),
 ]
 
 TYPE_NAMES = {
@@ -99,6 +101,22 @@ async def resolve_ips(host: str) -> list[str]:
                         ips.append(str(ip))
                 except ValueError:
                     continue
+    if not ips:
+        # DNS-over-HTTPS can be blocked or rate limited. Fall back to the local
+        # system resolver so a working host is not reported as unresolved.
+        try:
+            infos = await asyncio.wait_for(
+                asyncio.to_thread(socket.getaddrinfo, host, None, 0, socket.SOCK_STREAM), timeout=4.0
+            )
+            for info in infos:
+                try:
+                    ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+                except (ValueError, IndexError):
+                    continue
+                if str(ip) not in ips:
+                    ips.append(str(ip))
+        except (OSError, asyncio.TimeoutError, UnicodeError):
+            pass
     return ips
 
 

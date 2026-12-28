@@ -75,7 +75,7 @@ export function DomainsTab({ data }: { data: any }) {
             <div className="relative w-64"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input className="input py-2 pl-9 text-[12px]" placeholder="Filter subdomains or IPs…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
           </div>
         } />
-        {subs.length === 0 ? <Empty title={(data.subdomains || []).length === 0 ? 'No subdomains stored' : 'No subdomains in this filter'} description={(data.subdomains || []).length === 0 ? 'Subdomain discovery runs during an investigation using Certificate Transparency, HackerTarget, optional Subfinder/Amass and DNS resolution.' : 'Try a different active/inactive filter or search term.'} /> : (
+        {subs.length === 0 ? <Empty title={(data.subdomains || []).length === 0 ? 'No subdomains stored' : 'No subdomains in this filter'} description={(data.subdomains || []).length === 0 ? 'Subdomain discovery runs during an investigation using Certificate Transparency, HackerTarget, DNS brute force, optional Subfinder/Amass and DNS resolution.' : 'Try a different active/inactive filter or search term.'} /> : (
           <TableWrap>
             <thead><tr><th>Subdomain</th><th>Resolution</th><th>IP addresses</th><th>HTTP</th><th>Classification</th><th>Confidence</th><th>Verification</th><th>Sources</th><th>Last seen</th></tr></thead>
             <tbody>
