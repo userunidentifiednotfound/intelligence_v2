@@ -14,6 +14,7 @@ from ..config import get_settings
 from ..deps import AuthContext, Db, client_ip, require_perm, CurrentAuth
 from ..models import (
     AuditLog,
+    BrandLogo,
     Company,
     CompanyDomain,
     CompanyProfile,
@@ -29,6 +30,9 @@ from ..models import (
 from ..services.collectors import COLLECTORS, COLLECTOR_MAP, COLLECTOR_NAMES
 from ..services.domain import DomainValidationError, company_name_from_domain, normalize_domain
 from ..services.risk import compute_company_counts
+from ..services.reports import build_report
+from ..services.docx_export import markdown_to_docx
+from ..services.export_formats import markdown_to_html, markdown_to_pdf
 from ..services.worker import worker
 from .serializers import row, rows
 
@@ -105,8 +109,15 @@ async def _company_summary(session: AsyncSession, company: Company, include_tena
     total_findings = 0
     if latest:
         total_findings = int((await session.execute(select(func.count()).select_from(InvestigationFinding).where(InvestigationFinding.investigation_id == latest.id))).scalar() or 0)
+    logo = (
+        await session.execute(select(BrandLogo).where(BrandLogo.company_id == company.id).order_by(BrandLogo.created_at.desc()).limit(1))
+    ).scalar_one_or_none()
     data = row(company)
     data.update({
+        "logo": (
+            {"id": str(logo.id), "filename": logo.filename, "content_type": logo.content_type, "width": logo.width, "height": logo.height, "image_url": f"/api/brand/logos/{logo.id}/image"}
+            if logo is not None else None
+        ),
         "counts": counts,
         "latest_investigation": {
             "id": str(latest.id), "status": latest.status, "scope_mode": latest.scope_mode,
@@ -207,6 +218,7 @@ async def create_investigation(
         session.add(InvestigationJob(tenant_id=company.tenant_id, investigation_id=inv.id, collector=c.name, status="pending", attempt=0, max_attempts=max(1, settings.job_max_attempts), timeout_seconds=max(30, c.timeout_seconds)))
     session.add(AuditLog(tenant_id=company.tenant_id, user_id=auth.id, action="investigation.created", resource_type="investigation", resource_id=str(inv.id), details={"domain": domain, "scope_mode": body.scope_mode, "company_id": str(company.id)}, ip_address=None))
     await session.flush()
+    await session.commit()
     background.add_task(kick_worker)
     return {
         "company_id": str(company.id), "investigation_id": str(inv.id), "status": inv.status, "reused": False,
@@ -221,6 +233,8 @@ async def list_companies(session: Db, auth: CurrentAuth, q: str | None = Query(d
     if q:
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(Company.name.ilike(like), Company.primary_domain.ilike(like)))
+    if not auth.cross_tenant:
+        stmt = stmt.where(Company.tenant_id == auth.tenant_id)
     comps = (await session.execute(stmt.limit(200))).scalars().all()
     return {"companies": [await _company_summary(session, c, include_tenant=auth.cross_tenant) for c in comps]}
 
@@ -262,6 +276,32 @@ async def update_company(company_id: uuid.UUID, body: CompanyUpdate, session: Db
     session.add(AuditLog(tenant_id=company.tenant_id, user_id=auth.id, action="company.updated", resource_type="company", resource_id=str(company.id), details=changes))
     await session.flush()
     return await _company_summary(session, company, include_tenant=auth.cross_tenant)
+
+
+@router.get("/companies/{company_id}/export")
+async def export_company_report(company_id: uuid.UUID, session: Db, auth: CurrentAuth, format: str = "pdf"):
+    """Download a company report built from stored records only, in PDF, HTML or DOCX."""
+    if not auth.can("report.view"):
+        raise HTTPException(status_code=403, detail="You do not have permission to download reports.")
+    company = await session.get(Company, company_id)
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found.")
+    fmt = (format or "pdf").lower()
+    if fmt not in ("pdf", "html", "docx"):
+        raise HTTPException(status_code=422, detail="format must be 'pdf', 'html' or 'docx'.")
+    report = await build_report(session, company, None, "executive")
+    title = report["title"]
+    safe_title = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in title)[:80].strip("-") or "dwi-report"
+    session.add(AuditLog(tenant_id=company.tenant_id, user_id=auth.id, action="company.exported", resource_type="company", resource_id=str(company.id), details={"format": fmt, "kind": "company_report"}))
+    await session.flush()
+    if fmt == "html":
+        content = markdown_to_html(title, report["content_markdown"]).encode("utf-8")
+        return Response(content=content, media_type="text/html; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{safe_title}.html"', "Content-Length": str(len(content))})
+    if fmt == "docx":
+        content = markdown_to_docx(title, report["content_markdown"])
+        return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers={"Content-Disposition": f'attachment; filename="{safe_title}.docx"', "Content-Length": str(len(content))})
+    content = markdown_to_pdf(title, report["content_markdown"])
+    return Response(content=content, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{safe_title}.pdf"', "Content-Length": str(len(content))})
 
 
 @router.get("/companies/{company_id}/investigations")

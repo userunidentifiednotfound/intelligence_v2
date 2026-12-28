@@ -38,7 +38,7 @@ async def run(ctx: CollectorContext) -> CollectorResult:
     repos = (await ctx.session.execute(select(Repository).where(Repository.company_id == ctx.company_id))).scalars().all()
     candidates = (await ctx.session.execute(select(ImpersonationCandidate).where(ImpersonationCandidate.company_id == ctx.company_id))).scalars().all()
     vulns = (await ctx.session.execute(select(TechnologyCveMatch).where(TechnologyCveMatch.company_id == ctx.company_id))).scalars().all()
-    urls = (await ctx.session.execute(select(UrlAsset).where(UrlAsset.company_id == ctx.company_id, UrlAsset.kind.in_(["api_doc", "robots", "sitemap"])))).scalars().all()
+    urls = (await ctx.session.execute(select(UrlAsset).where(UrlAsset.company_id == ctx.company_id, UrlAsset.kind.in_(["api_doc", "robots", "sitemap", "document", "image"])))).scalars().all()
     certs = (await ctx.session.execute(select(Certificate).where(Certificate.company_id == ctx.company_id))).scalars().all()
     ports = (await ctx.session.execute(select(OpenPort).where(OpenPort.company_id == ctx.company_id))).scalars().all()
     ip_by_value = {ip.ip: ip for ip in ips}

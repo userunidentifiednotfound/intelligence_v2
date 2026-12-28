@@ -193,6 +193,59 @@ def test_logo_phash_similarity_and_validation():
     assert is_image_bytes(b"not an image at all")[0] is False
 
 
+def test_logo_svg_and_spa_bundle_discovery():
+    import base64
+
+    from app.services.logo import normalize_logo_image, sniff_image_type
+    from app.services.logo_web import extract_logo_urls, is_html_document
+
+    raster = _png(Image.new("RGB", (24, 24), "#7B5CE6"))
+    embedded_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 12">'
+        f'<image href="data:image/png;base64,{base64.b64encode(raster).decode()}" width="24" height="12"/></svg>'
+    ).encode()
+    assert is_image_bytes(embedded_svg) == (True, "svg")
+    converted, ctype = normalize_logo_image(embedded_svg, "image/svg+xml")
+    assert ctype == "image/png" and converted.startswith(b"\x89PNG")
+    assert len(compute_phash(embedded_svg)[0]) == 16
+
+    vector_svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">'
+        b'<rect width="40" height="20" fill="#7B5CE6"/><circle cx="20" cy="10" r="6" fill="#fff"/></svg>'
+    )
+    assert is_image_bytes(vector_svg) == (True, "svg")
+    assert sniff_image_type(vector_svg) == "image/svg+xml"
+    converted2, ctype2 = normalize_logo_image(vector_svg, "image/svg+xml")
+    assert ctype2 == "image/png" and converted2.startswith(b"\x89PNG")
+    assert normalize_logo_image(raster, "image/png")[1] == "image/png"
+    with pytest.raises(ValueError):
+        normalize_logo_image(b"<html>not an image</html>", "text/html")
+
+    js = (
+        'const a="https://cdn.example.com/uploads/logo3_abc.png";'
+        'const b="https://cdn.example.com/uploads/insignia_logo_123.png";'
+        'const c="/assets/banner.png";'
+        'const d="https:\\/\\/cdn.example.com\\/uploads\\/insignia_logo_svg.svg";'
+    )
+    urls = extract_logo_urls(js, "https://insignia.ng/assets/app.js", ["insignia"])
+    assert urls and "insignia_logo_123.png" in urls[0]
+    assert all("logo" in u.rsplit("/", 1)[-1] for u in urls)
+    assert "https://cdn.example.com/uploads/insignia_logo_svg.svg" in urls
+
+    # Vite/Rollup builds keep dev source paths next to the real hashed asset. The hashed file is
+    # the one the site serves; the un-hashed path returns the app HTML shell.
+    build_js = (
+        '"/src/assets/header/mainlogo.png":`/assets/mainlogo-B9sGDbdX.png`,'
+        '"/assets/header/mainlogo.png":`/assets/mainlogo-DZZv7O9Y.png`,'
+        '"/assets/dano-logo.jpg":`/assets/dano-logo-AAA11bbb.jpg`,'
+    )
+    built = extract_logo_urls(build_js, "https://mcpl.com.ng/assets/index.js", ["multipro", "mcpl"])
+    assert built[0].endswith("/assets/mainlogo-B9sGDbdX.png"), built
+    assert not any("/src/" in u for u in built[:2]), built
+    assert is_html_document(b'<!doctype html>\n<html><body><div id="root"></div></body></html>') is True
+    assert is_html_document(b'\x89PNG\r\n') is False
+
+
 # ------------------------------------------------------------------ evidence integrity
 def test_evidence_artifact_is_hashed_and_encrypted_at_rest():
     content = b'{"unit_test_evidence": true, "value": 42}'

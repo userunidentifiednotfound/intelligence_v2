@@ -28,17 +28,21 @@ async def run(ctx: CollectorContext) -> CollectorResult:
         raise CollectorError(f"RDAP lookup failed: {exc.__class__.__name__}") from exc
 
     parsed = {k: v for k, v in data.items() if k != "raw"}
+    protocol = data.get("protocol") or "rdap"
+    is_whois = protocol == "whois"
+    source_label = "WHOIS (port 43)" if is_whois else "RDAP"
+    discovery_method = "WHOIS domain lookup" if is_whois else "RDAP registration lookup"
     evidence = await save_evidence(
         ctx.session,
         tenant_id=ctx.tenant_id,
         company_id=ctx.company_id,
         investigation_id=ctx.investigation_id,
-        kind="rdap_domain",
+        kind="whois_domain" if is_whois else "rdap_domain",
         content=data["raw"],
         source=data.get("source_url") or "rdap.org",
-        discovery_method="RDAP registration lookup",
+        discovery_method=discovery_method,
         asset=ctx.domain,
-        meta={"redacted": data.get("registrant_redacted")},
+        meta={"redacted": data.get("registrant_redacted"), "protocol": protocol},
     )
     cd = (
         await ctx.session.execute(select(CompanyDomain).where(CompanyDomain.company_id == ctx.company_id, CompanyDomain.domain == ctx.domain))
@@ -72,9 +76,9 @@ async def run(ctx: CollectorContext) -> CollectorResult:
     if data.get("expiration_date"):
         summary_parts.append(f"Expires: {data['expiration_date']}.")
     if data.get("registrant_redacted"):
-        summary_parts.append("Registrant details are redacted in RDAP.")
+        summary_parts.append(f"Registrant details are redacted in {'WHOIS' if is_whois else 'RDAP'}.")
     if not summary_parts:
-        summary_parts.append("RDAP returned limited registration data.")
+        summary_parts.append(f"{source_label} returned limited registration data.")
 
     await add_finding(
         ctx,
@@ -83,10 +87,10 @@ async def run(ctx: CollectorContext) -> CollectorResult:
         title="Domain registration record",
         description=" ".join(summary_parts),
         severity="info",
-        confidence=0.95,
+        confidence=0.95 if not is_whois else 0.85,
         asset=ctx.domain,
-        source="RDAP (rdap.org)",
-        discovery_method="RDAP domain lookup",
+        source=source_label,
+        discovery_method=discovery_method,
         evidence_id=evidence.id,
         details={
             "registrar": data.get("registrar"),
@@ -116,7 +120,7 @@ async def run(ctx: CollectorContext) -> CollectorResult:
                 risk_score=60,
                 verification_state="Observed",
                 asset=ctx.domain,
-                source="RDAP",
+                source=source_label,
                 discovery_method="expiration event check",
                 evidence_id=evidence.id,
                 details={"expiration_date": data.get("expiration_date"), "days_remaining": days},
@@ -132,18 +136,19 @@ async def run(ctx: CollectorContext) -> CollectorResult:
                 confidence=0.85,
                 risk_score=40 if days > 7 else 65,
                 asset=ctx.domain,
-                source="RDAP",
+                source=source_label,
                 discovery_method="expiration event check",
                 evidence_id=evidence.id,
                 details={"expiration_date": data.get("expiration_date"), "days_remaining": days},
             )
 
-    add_timeline(ctx, "collector_completed", "RDAP registration lookup completed.")
+    add_timeline(ctx, "collector_completed", f"{source_label} registration lookup completed.")
     return CollectorResult(
         records=1,
         source_meta={
             "source_url": data.get("source_url"),
             "registrar": data.get("registrar"),
             "redacted": data.get("registrant_redacted"),
+            "protocol": protocol,
         },
     )

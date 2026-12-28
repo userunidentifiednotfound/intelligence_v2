@@ -29,7 +29,7 @@ router = APIRouter(prefix="/api/providers", tags=["providers"])
 SuperAdmin = Annotated[AuthContext, Depends(require_perm("providers.manage"))]
 
 # SUPER_ADMIN has the wildcard permission, but explicit check keeps the requirement readable.
-ALLOWED_CONFIG_KEYS = {"model", "verify_tls", "binary_path", "organization_identifier", "account_id", "api_base_url"}
+ALLOWED_CONFIG_KEYS = {"model", "verify_tls", "binary_path", "organization_identifier", "account_id", "api_base_url", "base_url"}
 
 
 class ProviderUpdate(BaseModel):
@@ -104,6 +104,10 @@ async def update_provider(provider: str, body: ProviderUpdate, session: Db, auth
                     raise HTTPException(status_code=422, detail="Model name must be a string of at most 80 characters.")
                 if key == "verify_tls" and not isinstance(value, bool):
                     raise HTTPException(status_code=422, detail="verify_tls must be true or false.")
+                if key == "base_url":
+                    if not isinstance(value, str) or len(value) > 500 or not value.strip().startswith(("http://", "https://")):
+                        raise HTTPException(status_code=422, detail="base_url must be an http:// or https:// URL of at most 500 characters.")
+                    value = value.strip().rstrip("/")
                 config[key] = value
         changed_keys.append("config")
 

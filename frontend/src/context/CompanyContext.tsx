@@ -9,6 +9,7 @@ export interface CompanyLite {
   tenant_name?: string
   counts?: Record<string, number>
   latest_investigation?: any
+  logo?: { id: string; filename: string; content_type: string; width?: number; height?: number; image_url: string } | null
 }
 
 interface CompanyState {

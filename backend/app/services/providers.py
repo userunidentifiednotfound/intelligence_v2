@@ -55,6 +55,9 @@ PROVIDERS: list[ProviderDef] = [
     ProviderDef("crt", "Certificate Transparency", "domain_infrastructure",
                 "Certificate and hostname discovery from crt.sh with CertSpotter fallback. Built in.", "builtin",
                 capabilities=("certificates", "SAN", "subdomain candidates")),
+    ProviderDef("searxng", "SearXNG Search", "domain_infrastructure",
+                "SearXNG metasearch endpoint for public documents, image references and web search. Set the base URL of your SearXNG instance (JSON output enabled).", "builtin",
+                config_fields=("base_url",), capabilities=("web search", "exposed documents", "image search")),
     ProviderDef("subfinder", "Subfinder", "domain_infrastructure",
                 "Passive subdomain enumeration binary. Optional: the built-in discovery sources run without it.", "binary",
                 config_fields=("binary_path",), binary="subfinder", capabilities=("passive subdomain enum",)),
@@ -224,6 +227,9 @@ async def provider_public_dict(session: AsyncSession, defn: ProviderDef) -> dict
         f["source"] = "environment" if (not decrypt_credentials(integration).get(f["name"]) and creds.get(f["name"])) else ("saved" if creds.get(f["name"]) else None)
         if defn.env_fallbacks.get(f["name"]) and not creds.get(f["name"]):
             f["env_var"] = defn.env_fallbacks[f["name"]]
+    config = dict((integration.config if integration else {}) or {})
+    if defn.provider == "searxng" and not config.get("base_url") and get_settings().searxng_url:
+        config["base_url"] = get_settings().searxng_url
     return {
         "provider": defn.provider,
         "display_name": defn.display_name,
@@ -234,7 +240,7 @@ async def provider_public_dict(session: AsyncSession, defn: ProviderDef) -> dict
         "capabilities": list(defn.capabilities),
         "credential_fields": fields,
         "config_fields": list(defn.config_fields) + list(defn.optional_credential_fields),
-        "config": (integration.config if integration else {}) or {},
+        "config": config,
         "is_enabled": integration.is_enabled if integration else True,
         "status": status.status if status else "not_configured",
         "last_tested_at": status.last_tested_at.isoformat() if status and status.last_tested_at else None,
@@ -337,23 +343,34 @@ async def test_provider_connection(
             if not key:
                 status, error = "not_configured", "Gemini API key is not configured."
             else:
-                async with httpx.AsyncClient(timeout=12) as client:
-                    r = await client.get("https://generativelanguage.googleapis.com/v1beta/models", params={"key": key})
-                    if r.status_code == 200:
-                        names = [m.get("name", "").split("/")[-1] for m in r.json().get("models", [])]
-                        model = config.get("model") or settings.gemini_model
-                        if model in names or not names:
-                            status, details = "connected", {"models_available": len(names), "selected_model": model}
-                        else:
-                            status, error = "error", f"Model {model} is not available for this API key."
-                            details = {"models_available": len(names)}
+                model = str((config or {}).get("model") or settings.gemini_model).strip()
+                # A real generateContent call checks the model name, quota and API access. A model list alone can pass while generation fails.
+                body = {"contents": [{"role": "user", "parts": [{"text": "Reply with OK."}]}], "generation_config": {"max_output_tokens": 8}}
+                async with httpx.AsyncClient(timeout=15) as client:
+                    r = await client.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json=body)
+                try:
+                    payload = r.json()
+                except ValueError:
+                    payload = {}
+                if r.status_code == 200:
+                    candidates = payload.get("candidates") or []
+                    parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+                    text = "".join(str(p.get("text") or "") for p in parts if p.get("text")).strip()
+                    if text:
+                        status, details = "connected", {"selected_model": model}
                     else:
-                        status, error = "error", f"Gemini API returned HTTP {r.status_code}."
+                        finish = str(candidates[0].get("finishReason") or "unknown") if candidates else "no candidates"
+                        status, error = "error", f"Gemini answered but returned no text (finish reason: {finish})."
+                        details = {"selected_model": model}
+                else:
+                    message = str(((payload.get("error") or {}).get("message")) or "").strip()[:300]
+                    status, error = "error", f"Gemini generateContent returned HTTP {r.status_code}" + (f": {message}" if message else ".")
+                    details = {"selected_model": model}
         elif defn.mode in ("api_key", "endpoint", "optional_token"):
             test = await _test_specific_provider(provider, creds, config)
             status, error, details = test
         else:
-            test = await _test_builtin_provider(provider, creds)
+            test = await _test_builtin_provider(provider, creds, config)
             status, error, details = test
     except httpx.TimeoutException:
         status, error = "error", "Connection test timed out."
@@ -367,8 +384,21 @@ async def test_provider_connection(
     return status, error, details, elapsed
 
 
-async def _test_builtin_provider(provider: str, creds: dict[str, str]) -> tuple[str, str | None, dict[str, Any]]:
+async def _test_builtin_provider(provider: str, creds: dict[str, str], config: dict[str, Any] | None = None) -> tuple[str, str | None, dict[str, Any]]:
     headers = {"User-Agent": USER_AGENT}
+    if provider == "searxng":
+        raw_base = str((config or {}).get("base_url") or get_settings().searxng_url or "").strip().rstrip("/")
+        if not raw_base:
+            return "not_configured", "SearXNG base URL is not configured. Set it in Settings > Integrations or DWI_SEARXNG_URL.", {}
+        if not raw_base.startswith(("http://", "https://")):
+            return "error", "SearXNG base URL must start with http:// or https://.", {}
+        from .searxng import SearxngError, search as searxng_search
+
+        try:
+            result = await searxng_search(raw_base, "example.com", limit=1, timeout=12.0)
+        except SearxngError as exc:
+            return "error", str(exc), {"format": "unknown"}
+        return "connected", None, {"format": result.get("format"), "note": "SearXNG search endpoint answered."}
     async with httpx.AsyncClient(timeout=12, follow_redirects=True, headers=headers) as client:
         if provider == "dns":
             r = await client.get("https://dns.google/resolve", params={"name": "example.com", "type": "A"})
