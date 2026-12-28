@@ -20,7 +20,7 @@ COLLECTORS: list[CollectorDef] = [
     CollectorDef("repositories", "Repository discovery", "Public GitHub and GitLab repositories related to the company.", timeout_seconds=90),
     CollectorDef("brand_intelligence", "Brand intelligence", "Lookalike candidate generation, DNS verification and multi-signal scoring.", timeout_seconds=150),
     CollectorDef("stakeholders", "Stakeholder references", "Lawfully accessible public leadership references and official links.", timeout_seconds=90),
-    CollectorDef("subdomains", "Subdomain discovery", "Candidate normalization, deduplication, DNS resolution and classification.", depends_on=("certificates",), timeout_seconds=180),
+    CollectorDef("subdomains", "Subdomain discovery", "Passive sources, DNS brute force with wildcard detection, DNS resolution and classification.", depends_on=("certificates",), timeout_seconds=240),
     CollectorDef("web_status", "Web status & security", "Controlled HTTP/TLS probing, redirects, page metadata and security headers.", depends_on=("dns", "subdomains"), timeout_seconds=360, active_probe=True),
     CollectorDef("ports", "Ports & services", "Authorized, rate-limited TCP connect scan of the top 100 ports with service identification.", depends_on=("dns", "subdomains"), timeout_seconds=300, active_probe=True),
     CollectorDef("technology", "Technology detection", "Evidence-based web server, framework, CMS, JavaScript and hosting fingerprinting across all probed subdomain web applications.", depends_on=("web_status",), timeout_seconds=180, active_probe=True),

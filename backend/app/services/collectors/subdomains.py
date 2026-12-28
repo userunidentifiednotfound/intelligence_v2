@@ -33,6 +33,38 @@ CLASSIFICATION_RULES = [
 ]
 SENSITIVE_CLASSES = {"vpn-remote-access", "administration", "development", "source-code"}
 
+# Common hostname labels used for DNS brute force. Each label is resolved against the
+# company domain so live subdomains that no passive source knows are still found.
+BRUTE_LABELS: tuple[str, ...] = (
+    "www", "www2", "web", "web1", "web2", "mail", "mail2", "mailer", "webmail", "email", "smtp", "imap", "pop", "pop3",
+    "mx", "mx1", "mx2", "exchange", "owa", "autodiscover", "autoconfig", "ews", "m", "mobile", "wap", "sms",
+    "ftp", "ftp2", "sftp", "cpanel", "cpcalendars", "cpcontacts", "whm", "webdisk", "plesk", "hosting",
+    "dns", "dns1", "dns2", "dns3", "dns4", "ns", "ns1", "ns2", "ns3", "ns4", "ntp",
+    "vpn", "vpn2", "sslvpn", "remote", "rdp", "citrix", "vdi", "gateway", "gw", "proxy", "firewall",
+    "portal", "portal2", "my", "customer", "customers", "client", "clients", "partner", "partners", "vendor", "vendors",
+    "admin", "admin2", "administrator", "manage", "management", "manager", "console", "control", "panel", "dashboard", "dash",
+    "internal", "intranet", "intranet2", "extranet", "corp", "home", "office", "staff", "employees", "hr", "hrm", "hris",
+    "erp", "erp2", "crm", "crm2", "sap", "oracle", "netsuite", "salesforce", "sso", "sso2", "sso3", "login", "login2",
+    "signin", "signon", "auth", "auth2", "oauth", "idp", "id", "okta", "adfs", "ldap", "mfa", "2fa", "pass", "password",
+    "api", "api2", "api3", "api-dev", "api-test", "api-staging", "graphql", "rest", "ws", "wss", "grpc", "socket",
+    "dev", "dev1", "dev2", "development", "test", "test1", "test2", "testing", "qa", "qa2", "uat", "uat2", "sit", "stage",
+    "staging", "staging2", "staging3", "preprod", "pre", "prod", "production", "prod2", "demo", "sandbox", "beta", "alpha",
+    "preview", "review", "old", "new", "legacy", "backup", "backups", "bak",
+    "git", "gitlab", "github", "bitbucket", "svn", "repo", "repos", "registry", "jenkins", "ci", "build", "jira", "confluence",
+    "wiki", "kb", "docs", "doc", "documentation", "help", "support", "status", "health", "monitoring", "monitor", "metrics",
+    "grafana", "kibana", "nagios", "zabbix", "prometheus", "logs", "log", "syslog", "analytics", "tracking",
+    "cdn", "cdn2", "static", "static2", "assets", "img", "images", "image", "media", "files", "file", "download", "downloads",
+    "video", "videos", "stream", "live", "upload", "uploads", "s3", "storage", "cloud", "aws", "azure", "gcp", "vps",
+    "app", "app2", "apps", "shop", "store", "ecommerce", "cart", "checkout", "pay", "payment", "payments", "billing", "invoice",
+    "accounts", "account", "finance", "sales", "marketing", "campaign", "newsletter", "lists", "news", "events", "press", "about",
+    "contact", "info", "feedback", "survey", "forms", "register", "signup", "verify", "careers", "jobs", "blog", "forum", "community",
+    "chat", "go", "link", "links", "redirect", "url", "short", "tv", "radio", "cctv", "camera", "iot", "pos",
+    "db", "database", "sql", "mysql", "postgres", "redis", "cache", "queue", "worker", "cron", "etl", "bi", "reports", "report",
+    "docker", "k8s", "kubernetes", "openshift", "rancher", "kube", "jenkins2", "training", "lms", "elearning", "knowledgebase",
+    "meet", "zoom", "conference", "teams", "sharepoint", "onedrive", "o365", "office365", "skype", "lync",
+    "dwi-www", "devops", "ops", "noc", "security", "sec", "soc", "cert", "pki", "acme", "ca",
+)
+
 
 def classify(label: str) -> str:
     low = label.lower()
@@ -190,6 +222,40 @@ async def _subdomain_center(domain: str) -> tuple[dict[str, set[str]], str | Non
     return found, None
 
 
+async def _bruteforce(domain: str, known_ips: dict[str, list[str]] | None = None) -> tuple[dict[str, set[str]], str | None]:
+    """DNS brute force: resolve common labels under the domain.
+
+    Only hosts with real answers are returned. When the domain has a wildcard DNS
+    record, hosts that return only the wildcard address(es) are dropped so fake names
+    are not stored as assets.
+    """
+    found: dict[str, set[str]] = defaultdict(set)
+    sem = asyncio.Semaphore(24)
+
+    async def lookup(host: str) -> tuple[str, list[str]]:
+        async with sem:
+            try:
+                return host, await asyncio.wait_for(resolve_ips(host), timeout=8.0)
+            except Exception:
+                return host, []
+
+    probes = await asyncio.gather(*(lookup(f"dwi-wildcard-probe-{n}.{domain}") for n in (1, 2)))
+    wildcard_ips: set[str] = set()
+    for _host, ips in probes:
+        wildcard_ips.update(ips)
+
+    results = await asyncio.gather(*(lookup(f"{label}.{domain}") for label in BRUTE_LABELS))
+    for host, ips in results:
+        if not ips:
+            continue
+        if wildcard_ips and set(ips).issubset(wildcard_ips):
+            continue
+        found[host].add("dns_bruteforce")
+        if known_ips is not None:
+            known_ips[host] = ips
+    return found, None
+
+
 def _find_binary(provider: str, default: str, config: dict[str, Any]) -> str | None:
     configured = config.get("binary_path")
     if configured:
@@ -255,12 +321,14 @@ async def run(ctx: CollectorContext) -> CollectorResult:
 
     # 2) Public passive sources. Run them in parallel with a bounded timeout so one slow
     # or unavailable provider cannot starve the rest or push the job past its time limit.
+    brute_ips: dict[str, list[str]] = {}
     passive_sources: tuple[tuple[str, Any, str, float], ...] = (
         ("HackerTarget", _hackertarget, "hackertarget", 15.0),
         ("RapidDNS", _rapiddns, "rapiddns", 20.0),
         ("CertSpotter", _certspotter, "certspotter", 28.0),
         ("crt.sh", _crtsh, "crt.sh", 35.0),
         ("subdomain.center", _subdomain_center, "subdomain.center", 30.0),
+        ("DNS brute force", lambda d: _bruteforce(d, brute_ips), "dns_bruteforce", 55.0),
     )
 
     async def query(provider: str, runner, source_name: str, timeout: float) -> tuple[str, str, dict[str, set[str]], str | None]:
@@ -318,14 +386,16 @@ async def run(ctx: CollectorContext) -> CollectorResult:
 
     # Cap resolution work for very large estates; report truncation honestly.
     # Hosts seen by more sources are resolved first so the best candidates are never cut.
-    ordered_hosts = sorted(scoped.keys(), key=lambda h: (-len(scoped[h]), h))[:300]
+    ordered_hosts = sorted(scoped.keys(), key=lambda h: (-len(scoped[h]), h))[:800]
     truncated = len(scoped) > len(ordered_hosts)
-    sem = asyncio.Semaphore(16)
-    deadline = time.monotonic() + 105.0
+    sem = asyncio.Semaphore(24)
+    deadline = time.monotonic() + 135.0
     deferred: set[str] = set()
 
     async def resolve(host: str) -> tuple[str, list[str]]:
         async with sem:
+            if host in brute_ips:
+                return host, list(brute_ips[host])
             remaining = deadline - time.monotonic()
             if remaining <= 1.0:
                 deferred.add(host)
@@ -344,7 +414,17 @@ async def run(ctx: CollectorContext) -> CollectorResult:
     observed = now()
     resolved_count = 0
     records = 0
+    # subdomain.center returns passive-DNS scanner noise (random labels and probe
+    # names). A name from that source alone that does not resolve now is not stored,
+    # so it does not clutter the asset list as an unresolved subdomain.
+    dropped = {
+        host
+        for host, ips in resolved
+        if not ips and host not in deferred and scoped[host] == {"subdomain.center"}
+    }
     for host, ips in resolved:
+        if host in dropped:
+            continue
         sources_for_host = scoped[host]
         status = "resolved" if ips else ("candidate" if host in deferred else "unresolved")
         if ips:
@@ -391,12 +471,12 @@ async def run(ctx: CollectorContext) -> CollectorResult:
         kind="subdomain_candidates",
         content={
             "domain": ctx.domain,
-            "candidates": [{"subdomain": h, "sources": sorted(scoped[h]), "resolved": dict(resolved).get(h, []), "deferred": h in deferred} for h in ordered_hosts],
+            "candidates": [{"subdomain": h, "sources": sorted(scoped[h]), "resolved": dict(resolved).get(h, []), "deferred": h in deferred} for h in ordered_hosts if h not in dropped],
             "truncated": truncated,
             "errors": errors,
         },
         source=", ".join(sorted(sources)) or "none",
-        discovery_method="certificate SAN aggregation, CertSpotter, passive host search APIs and optional subdomain binaries",
+        discovery_method="certificate SAN aggregation, CertSpotter, passive host search APIs, DNS brute force and optional subdomain binaries",
         asset=ctx.domain,
     )
     if records:
@@ -412,9 +492,9 @@ async def run(ctx: CollectorContext) -> CollectorResult:
             confidence=0.85,
             asset=ctx.domain,
             source=", ".join(sorted(sources)) or "public sources",
-            discovery_method="certificate SANs, CertSpotter, hackertarget hostsearch, rapid DNS and optional subfinder/amass",
+            discovery_method="certificate SANs, CertSpotter, hackertarget hostsearch, rapid DNS, DNS brute force and optional subfinder/amass",
             evidence_id=evidence.id,
-            details={"candidates": len(scoped), "resolved": resolved_count, "processed": records, "deferred": len(deferred), "truncated": truncated, "rejected": rejected, "sources": sorted(sources), "errors": errors},
+            details={"candidates": len(scoped), "resolved": resolved_count, "processed": records, "deferred": len(deferred), "truncated": truncated, "rejected": rejected, "dropped_noise": len(dropped), "sources": sorted(sources), "errors": errors},
         )
         sensitive = [h for h in ordered_hosts if classify(h.split(".")[0]) in SENSITIVE_CLASSES and dict(resolved).get(h)]
         for host in sensitive[:20]:
@@ -443,5 +523,5 @@ async def run(ctx: CollectorContext) -> CollectorResult:
         records=records,
         partial=partial,
         error=("Optional sources failed: " + "; ".join(errors)) if partial and errors else None,
-        source_meta={"sources": sorted(sources), "candidates": len(scoped), "resolved": resolved_count, "deferred": len(deferred), "truncated": truncated, "errors": errors},
+        source_meta={"sources": sorted(sources), "candidates": len(scoped), "resolved": resolved_count, "deferred": len(deferred), "truncated": truncated, "dropped_noise": len(dropped), "errors": errors},
     )
